@@ -20,8 +20,8 @@
 //         このファームウェアを改変して配布する場合は、自分で専用のPIDを取得すること。
 #define USB_VID           0x1209
 #define USB_PID           0x0001
-#define USB_MANUFACTURER  "DIY Keyboard Works"
-#define USB_PRODUCT       "DIY US-JIS Keyboard Adapter"  // 仮
+#define USB_MANUFACTURER  "project-grimoire.dev"
+#define USB_PRODUCT       "US-JIS Keyboard Adapter"
 // シリアル番号はチップ固有のID（書き込みモードのPicoと同じ値）にする。
 // picotool は書き込みモードに切り替えたあと、同じシリアル番号の機器を探し直すため
 static char usb_serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];

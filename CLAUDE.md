@@ -137,8 +137,9 @@ PCはJIS配列として解釈するので、US配列で打ちたい文字を、J
 
 ## USBの識別情報（決定）
 
-- メーカー名（Manufacturer）：`DIY Keyboard Works`
-- 製品名：未定（いまは仮に `DIY US-JIS Keyboard Adapter`）
+- メーカー名（Manufacturer）：`project-grimoire.dev`（LICENSEの著作権者、pid.codesの持ち主と同じ）
+- 製品名（Product）：`US-JIS Keyboard Adapter`（pid.codesに登録する名前も同じ）
+- pid.codesに登録する持ち主：`project-grimoire.dev`
 - シリアル番号：チップ固有のID（Pico SDKの標準と同じ）。固定の文字列にすると、picotoolが書き込みモードに切り替えたあとに同じ機器を探し直せず、自動書き込みが失敗するため
 - 書き込み：VIDがRaspberry Pi以外なので、picotoolには `--vid 0` を付ける（`.vscode/tasks.json` の Run Project に設定済み）。オプションの順番は `load <file> -x --vid 0 -f`（`-fx --vid 0` の順だとエラーになる）
 - VID/PID：pid.codes（VID 0x1209）から専用のPIDを取得する予定。取得するまではテスト用ID `0x1209:0x0001` を使う（テスト用IDは他者と重複するため、テスト環境以外では使わない）
