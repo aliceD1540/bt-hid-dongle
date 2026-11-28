@@ -13,7 +13,11 @@
 #include "usb_kbd.h"
 
 // ---- USBの識別情報（CLAUDE.md「USBの識別情報」を参照） ----
-// VID/PIDは pid.codes のテスト用ID。専用のPIDを取得したら差し替える
+// VID/PIDは pid.codes のテスト用ID（https://pid.codes/1209/0001/）。専用のPIDを取得したら差し替える。
+//
+// 【警告】テスト用のPID 0x1209:0x0001 は、誰でも使える共用のIDで、ほかの機器と重複している。
+//         手元でのテストにだけ使うこと。再配布・販売・製造する機器には使ってはいけない（pid.codesの規約）。
+//         このファームウェアを改変して配布する場合は、自分で専用のPIDを取得すること。
 #define USB_VID           0x1209
 #define USB_PID           0x0001
 #define USB_MANUFACTURER  "DIY Keyboard Works"

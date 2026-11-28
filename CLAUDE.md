@@ -92,7 +92,7 @@ PCはJIS配列として解釈するので、US配列で打ちたい文字を、J
   - HHKBのスリープから戻ったときの再接続の確認（後回しにした）
   - 実際の日本語配列のPCでの確認
   - 起動直後に1台がつながらなかった問題（下の「HHKB・BTstackについてわかったこと」を参照）の経過観察
-  - GitHubでの公開（README・LICENSEは作成済み）と、pid.codesへのPIDの申請
+  - pid.codesへのPIDの申請（申請の条件だったGitHubでの公開は済んだ：https://github.com/aliceD1540/bt-hid-dongle 、MITのLICENSEつき）
 
 ## 技術選定（案、未確定）
 
