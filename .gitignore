@@ -1,0 +1,9 @@
+build
+build-debug
+!.vscode/*
+
+# 個人用のメモ（Claude Code の個人用の設定）
+CLAUDE.local.md
+
+# エディタの拡張機能が自動で作ったファイル（このプロジェクトとは関係ない）
+.github/

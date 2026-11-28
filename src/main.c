@@ -1,0 +1,319 @@
+// 手順4：HHKBを2台BLEで同時に接続し、入力を合成 → US→JIS変換をしてからUSBキーボードとしてPCへ流す
+//
+// - 合成は「修飾キーはOR、押されているキーは和集合」。必ず合成 → 変換の順にする
+// - 変換は keymap.c。シリアルに「JIS配列のPCではこう見える」を表示する（US配列のPCのままで確かめられる）
+// - USBは「キーボード（HID）＋シリアル（CDC、ログ用）＋書き込み用のリセット口」
+// - 起動するとBluetoothを起動し、ペアリング済みのキーボードがあれば接続を待つ。なければペアリング待ちになる
+// - ボタン：短く押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
+// - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
+//   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅
+// - 本体LED：電源が入ってしばらく点灯し、落ち着いたら消える（PCに認識されて、ペアリング済みのキーボードが
+//   全部つながったら。遅くとも起動から30秒で消える）
+// - シリアルからも操作できる（h でヘルプ）
+
+#include <stdio.h>
+#include <string.h>
+
+#include "pico/stdlib.h"
+#include "pico/stdio_usb.h"
+#include "pico/cyw43_arch.h"
+#include "btstack.h"
+#if WANT_HCI_DUMP
+#include "hci_dump.h"
+#endif
+
+#include "board_pins.h"
+#include "button.h"
+#include "hog_host.h"
+#include "keymap.h"
+#include "led.h"
+#include "usb_kbd.h"
+
+#define LONG_PRESS_MS    5000
+#define POLL_INTERVAL_MS 5
+#define ONBOARD_LED_MAX_ON_MS 30000  // 本体LEDを点けておく最長の時間（起動から）
+
+static button_t button;
+static led_t leds[HOG_MAX_KEYBOARDS];  // LED 1 = HHKB #1、LED 2 = HHKB #2
+static btstack_timer_source_t poll_timer;
+
+// キーボードごとの最新の入力（合成の材料）
+static hog_keyboard_report_t kb_reports[HOG_MAX_KEYBOARDS];
+
+// ---- キーの名前（ログ表示用。US配列での名前） ----
+
+static const char *key_name(uint8_t k) {
+    static char buf[8];
+    static const char *const names_04_38[] = {
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
+        "t", "u", "v", "w", "x", "y", "z", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Enter",
+        "Esc", "BS", "Tab", "Space", "-", "=", "[", "]", "\\", "#(非US)", ";", "'", "`", ",", ".", "/",
+    };
+    if (k >= 0x04 && k <= 0x38) return names_04_38[k - 0x04];
+    if (k >= 0x3A && k <= 0x45) {
+        snprintf(buf, sizeof(buf), "F%d", k - 0x3A + 1);
+        return buf;
+    }
+    switch (k) {
+    case 0x39: return "CapsLock";
+    case 0x49: return "Insert";
+    case 0x4A: return "Home";
+    case 0x4B: return "PageUp";
+    case 0x4C: return "Delete";
+    case 0x4D: return "End";
+    case 0x4E: return "PageDown";
+    case 0x4F: return "→";
+    case 0x50: return "←";
+    case 0x51: return "↓";
+    case 0x52: return "↑";
+    default:
+        snprintf(buf, sizeof(buf), "0x%02X", k);
+        return buf;
+    }
+}
+
+static bool verbose = false;  // 受け取ったレポートと、PCへ送るレポートをすべてログに出す
+
+static void print_report(const char *tag, uint8_t modifiers, const uint8_t keys[6]) {
+    static const char *const mod_names[8] = {"LCtrl", "LShift", "LAlt", "LGUI",
+                                             "RCtrl", "RShift", "RAlt", "RGUI"};
+    printf("%s 修飾=%02X", tag, modifiers);
+    for (int i = 0; i < 8; i++) {
+        if (modifiers & (1u << i)) printf(" %s", mod_names[i]);
+    }
+    printf(" ／ キー:");
+    bool any = false;
+    for (int i = 0; i < 6; i++) {
+        if (keys[i]) {
+            printf(" %s", key_name(keys[i]));
+            any = true;
+        }
+    }
+    if (!any) printf(" (なし)");
+    printf("\n");
+}
+
+static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
+    if (verbose) {
+        char tag[24];
+        snprintf(tag, sizeof(tag), "[キー #%d]", slot + 1);
+        print_report(tag, r->modifiers, r->keys);
+    }
+    kb_reports[slot] = *r;
+
+    // 手順4：合成してから変換する（必ずこの順。左のHHKBでShift、右のHHKBで2 → '@' を正しく扱うため）
+    //   修飾キーはOR、押されているキーは和集合（同じキーは1つにまとめ、6個を超えた分は捨てる）
+    hid_kbd_report_t in = {0};
+    int n_keys = 0;
+    for (int s = 0; s < HOG_MAX_KEYBOARDS; s++) {
+        in.modifiers |= kb_reports[s].modifiers;
+        for (int k = 0; k < 6; k++) {
+            uint8_t key = kb_reports[s].keys[k];
+            if (key == 0) continue;
+            bool dup = false;
+            for (int j = 0; j < n_keys; j++) {
+                if (in.keys[j] == key) dup = true;
+            }
+            if (!dup && n_keys < 6) in.keys[n_keys++] = key;
+        }
+    }
+    if (verbose && HOG_MAX_KEYBOARDS > 1) print_report("[合成]", in.modifiers, in.keys);
+
+    // US→JIS変換をしてからPCへ送る
+    hid_kbd_report_t out[KEYMAP_MAX_OUT];
+    int n = keymap_process(&in, out);
+    for (int i = 0; i < n; i++) {
+        if (verbose) print_report("[送信]", out[i].modifiers, out[i].keys);
+        usb_kbd_send(out[i].modifiers, out[i].keys);
+    }
+}
+
+static void on_hog_state(int slot, hog_state_t state) {
+    led_t *led = &leds[slot];
+    switch (state) {
+    case HOG_STATE_READY:       led_set_pattern(led, LED_PATTERN_ON); break;
+    case HOG_STATE_SCANNING:    led_set_pattern(led, LED_PATTERN_BLINK_SLOW); break;
+    case HOG_STATE_CONNECTING:  led_set_pattern(led, LED_PATTERN_BLINK_FAST); break;
+    case HOG_STATE_WAIT_DEVICE:
+    case HOG_STATE_IDLE:
+    case HOG_STATE_OFF:
+    default:                    led_set_pattern(led, LED_PATTERN_OFF); break;
+    }
+}
+
+// ---- 操作 ----
+
+static void print_help(void) {
+    printf("\n--- 操作 ---\n");
+    printf("  ボタン短押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）\n");
+    printf("  ボタン5秒長押し / e : ペアリング情報の消去\n");
+    printf("  s : いまの状態を表示\n");
+    printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
+    printf("  x : US→JIS変換のオン・オフ\n");
+    printf("  a : Altの単独押しでのIME切り替え（左＝無変換、右＝変換）のオン・オフ\n");
+    printf("  l : 変換のログ（JIS配列のPCでの見え方）のオン・オフ\n");
+    printf("  v : 受け取った／送ったレポートをすべて表示するかのオン・オフ\n");
+    printf("  i : ペアリング時に名乗る入出力の能力を切り替える（調査用）\n");
+    printf("  m : MITM保護の要求を切り替える（調査用）\n");
+    printf("  c : Secure Connectionsの使用を切り替える（調査用）\n");
+#if WANT_HCI_DUMP
+    printf("  w : Bluetoothチップとのやり取り（HCIのパケット）の表示のオン・オフ（BT_DEBUG_LOG=ON のときだけ）\n");
+#endif
+    printf("  h : この表示\n\n");
+    hog_host_print_security();
+}
+
+static void handle_serial_command(int c) {
+    switch (c) {
+    case 'p': hog_host_start_pairing(); break;
+    case 'e': hog_host_erase_bondings(); break;
+    case 's':
+        hog_host_print_status();
+        hog_host_print_security();
+        break;
+    case 'd': hog_host_survey(); break;
+#if WANT_HCI_DUMP
+    case 'w': {
+        // Bluetoothチップとのやり取り（HCIのパケット）の表示。周りの機器の広告も出るので量が多い
+        static bool packet_log = false;
+        packet_log = !packet_log;
+        hci_dump_enable_packet_log(packet_log);
+        printf("[ログ] HCIのパケットの表示：%s\n", packet_log ? "オン" : "オフ");
+        break;
+    }
+#endif
+    case 'x':
+        keymap_set_enabled(!keymap_enabled());
+        printf("[変換] US→JIS変換：%s\n", keymap_enabled() ? "オン" : "オフ（そのまま送る）");
+        break;
+    case 'a':
+        keymap_set_ime_enabled(!keymap_ime_enabled());
+        printf("[IME] Altの単独押しでのIME切り替え：%s\n", keymap_ime_enabled() ? "オン" : "オフ");
+        break;
+    case 'l': {
+        static bool log_on = true;
+        log_on = !log_on;
+        keymap_set_log(log_on);
+        printf("[変換] 変換のログ：%s\n", log_on ? "オン" : "オフ");
+        break;
+    }
+    case 'v':
+        verbose = !verbose;
+        hog_host_set_report_log(verbose);
+        printf("[ログ] すべてのレポートの表示：%s\n", verbose ? "オン" : "オフ");
+        break;
+    case 'i': hog_host_cycle_io_capability(); break;
+    case 'm': hog_host_toggle_mitm(); break;
+    case 'c': hog_host_toggle_sc(); break;
+    case 'h': case '?': print_help(); break;
+    case '\r': case '\n': break;
+    default: printf("不明なコマンド '%c'（h でヘルプ）\n", c); break;
+    }
+}
+
+static void poll_handler(btstack_timer_source_t *ts) {
+    uint32_t now = btstack_run_loop_get_time_ms();
+
+    int c = getchar_timeout_us(0);
+    if (c != PICO_ERROR_TIMEOUT) handle_serial_command(c);
+
+    switch (button_poll(&button, now)) {
+    case BUTTON_EVENT_SHORT:
+        printf("[ボタン] 短押し → ペアリング開始\n");
+        hog_host_start_pairing();
+        break;
+    case BUTTON_EVENT_LONG:
+        printf("[ボタン] 長押し → ペアリング情報を消去\n");
+        hog_host_erase_bondings();
+        break;
+    default:
+        break;
+    }
+
+    // ボタンを5秒押し続けたら（ペアリング情報を消したら）、離すまでLED 1・2を両方速く点滅させる
+    bool long_held = button_held_ms(&button, now) >= LONG_PRESS_MS;
+    for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
+        leds[i].override_active = long_held;
+        leds[i].override_pattern = LED_PATTERN_BLINK_FAST;
+        led_update(&leds[i], now);
+    }
+
+    // 本体LED：電源が入ってしばらくは点灯し、落ち着いたら消す（一度消したら点けない）。
+    // 「落ち着いた」＝PCに認識されていて、ペアリング済みのキーボードが全部つながった、または起動から一定時間たった
+    static bool onboard_on = false;
+    static bool onboard_done = false;
+    if (!onboard_done) {
+        bool settled = usb_kbd_mounted();
+        bool any_bonded = false;
+        for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
+            hog_state_t st = hog_host_get_state(i);
+            if (st == HOG_STATE_OFF) settled = false;  // Bluetoothの起動前
+            if (st == HOG_STATE_IDLE) continue;        // この枠は空いている
+            any_bonded = true;
+            if (st != HOG_STATE_READY) settled = false;
+        }
+        if (!any_bonded) settled = false;  // ペアリング待ちの間は、時間切れまで点けておく
+        bool want = !(settled || now >= ONBOARD_LED_MAX_ON_MS);
+        if (want != onboard_on) {
+            onboard_on = want;
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, onboard_on);
+        }
+        if (!want) onboard_done = true;
+    }
+
+    btstack_run_loop_set_timer(ts, POLL_INTERVAL_MS);
+    btstack_run_loop_add_timer(ts);
+}
+
+int main(void) {
+    // TinyUSBはアプリ側で直接使うので、stdio（USBシリアル）より先に初期化する
+    usb_kbd_init();
+    stdio_init_all();
+
+    led_init(&leds[0], PIN_LED1);
+    led_init(&leds[1], PIN_LED2);
+    button_init(&button, PIN_PAIR_BUTTON, LONG_PRESS_MS);
+
+    // CYW43の初期化（BTstackの初期化とフラッシュ上の保存領域の準備もここで行われる）
+    bool cyw43_ok = (cyw43_arch_init() == 0);
+    if (cyw43_ok) cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);  // 本体LEDは起動したらすぐ点ける
+
+    // USBシリアルが開かれるまで最大3秒待つ（起動直後のログを見落とさないため）。
+    // 待っている間もUSBの処理を回さないと、PCに認識されない
+    for (int i = 0; i < 3000 && !stdio_usb_connected(); i++) {
+        usb_kbd_task();
+        sleep_ms(1);
+    }
+    printf("\n==== bt_hid_dongle 手順2：HHKBの入力をそのままUSBキーボードとしてPCへ流す ====\n");
+    if (!cyw43_ok) {
+        printf("[エラー] CYW43の初期化に失敗しました\n");
+        while (true) {
+            usb_kbd_task();
+            sleep_ms(1);
+        }
+    }
+
+#if WANT_HCI_DUMP
+    // BTstackのログは出すが、パケットの中身（周りの機器の広告など）は出さない
+    hci_dump_enable_packet_log(false);
+#endif
+
+    hog_host_init(on_keyboard, on_hog_state);
+    print_help();
+
+    btstack_run_loop_set_timer_handler(&poll_timer, poll_handler);
+    btstack_run_loop_set_timer(&poll_timer, POLL_INTERVAL_MS);
+    btstack_run_loop_add_timer(&poll_timer);
+
+    hog_host_start();
+
+    // メインループ：BTstack（async_context）の処理と、USBの処理を交互に回す。
+    // btstack_run_loop_execute() は使わない（USBの処理を回せないため）
+    async_context_t *ctx = cyw43_arch_async_context();
+    while (true) {
+        async_context_poll(ctx);
+        usb_kbd_task();
+        async_context_wait_for_work_ms(ctx, 1);
+    }
+    return 0;
+}

@@ -1,0 +1,57 @@
+// BTstackの設定
+// pico-examples（bluetooth/config/btstack_config_common.h, BSD-3-Clause）の値を元に、
+// BLEのHIDホスト（HHKB 2台）向けに絞ったもの
+#ifndef BTSTACK_CONFIG_H
+#define BTSTACK_CONFIG_H
+
+// ---- 機能 ----
+#define ENABLE_LOG_ERROR
+// BTstack内部の詳しいログ。CMakeの BT_DEBUG_LOG=ON でビルドしたときだけ有効にする（CMakeLists.txt を参照）
+#if WANT_HCI_DUMP
+#define ENABLE_LOG_INFO
+#endif
+#define ENABLE_PRINTF_HEXDUMP
+
+#define ENABLE_LE_CENTRAL
+#define ENABLE_LE_PERIPHERAL         // ATTサーバー（HHKB側からの問い合わせ用）に必要
+#define ENABLE_GATT_CLIENT_PAIRING
+#define ENABLE_LE_SECURE_CONNECTIONS
+#define ENABLE_LE_PRIVACY_ADDRESS_RESOLUTION
+#define ENABLE_LE_DATA_LENGTH_EXTENSION
+#define ENABLE_LE_ENHANCED_CONNECTION_COMPLETE_EVENT
+#define ENABLE_SOFTWARE_AES128
+#define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
+
+// ---- バッファと接続数（HHKB 2台＋余裕1） ----
+#define HCI_OUTGOING_PRE_BUFFER_SIZE 4
+#define HCI_ACL_PAYLOAD_SIZE (1691 + 4)
+#define HCI_ACL_CHUNK_SIZE_ALIGNMENT 4
+#define MAX_NR_HCI_CONNECTIONS 3
+#define MAX_NR_GATT_CLIENTS 3
+#define MAX_NR_HIDS_HOSTS 2          // BTstack 1.8で MAX_NR_HIDS_CLIENTS から名前が変わった
+#define MAX_NR_L2CAP_CHANNELS 3
+#define MAX_NR_L2CAP_SERVICES 2
+#define MAX_NR_SM_LOOKUP_ENTRIES 3
+#define MAX_NR_WHITELIST_ENTRIES 16
+#define MAX_NR_LE_DEVICE_DB_ENTRIES 16
+
+// CYW43の共有バスがあふれないように、使うバッファ数を制限する
+#define MAX_NR_CONTROLLER_ACL_BUFFERS 3
+#define ENABLE_HCI_CONTROLLER_TO_HOST_FLOW_CONTROL
+#define HCI_HOST_ACL_PACKET_LEN 1024
+#define HCI_HOST_ACL_PACKET_NUM 3
+#define HCI_HOST_SCO_PACKET_LEN 120
+#define HCI_HOST_SCO_PACKET_NUM 3
+
+// ペアリング情報はフラッシュ上のTLVに保存する
+#define NVM_NUM_DEVICE_DB_ENTRIES 16
+
+// mallocを使わないので、ATT DBは固定サイズ
+#define MAX_ATT_DB_SIZE 512
+
+// ---- HAL ----
+#define HAVE_EMBEDDED_TIME_MS
+#define HAVE_ASSERT
+#define HCI_RESET_RESEND_TIMEOUT_MS 1000
+
+#endif // BTSTACK_CONFIG_H

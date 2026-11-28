@@ -1,0 +1,3 @@
+// ドングル側のGATTデータベース（HHKBから問い合わせがあったときに返す最小限の内容）
+PRIMARY_SERVICE, GAP_SERVICE
+CHARACTERISTIC, GAP_DEVICE_NAME, READ, "US-JIS Adapter"
