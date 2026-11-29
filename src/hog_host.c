@@ -2,7 +2,7 @@
 //
 // 流れ：
 //   ペアリング：HIDサービスを広告している「ペアリングモード」のキーボードを探す
-//               → 接続 → ペアリング（必要ならシリアルにパスキーを表示）→ HIDサービスに接続
+//               → 接続 → ペアリング（パスキーはPCに打ち込んで知らせる）→ HIDサービスに接続
 //   再接続　　：ペアリング済みのキーボードをBTstackの自動接続（ホワイトリスト）に登録して待つ
 //               （スリープから戻って広告を出すと接続される）→ 再暗号化 → HIDサービスに接続
 //
@@ -18,9 +18,6 @@
 #include "btstack.h"
 #include "btstack_tlv.h"
 #include "dongle.h"  // dongle.gatt から生成される（profile_data）
-
-// ペアリングのパスキー（固定）。HHKBでこの6桁を打ってEnterを押す
-#define HOG_FIXED_PASSKEY 123456
 
 #define PAIRING_SCAN_TIMEOUT_MS    60000  // ペアリング待ちを続ける時間
 #define PAIRING_CONNECT_TIMEOUT_MS 10000  // ペアリングのための接続を待つ時間
@@ -48,6 +45,10 @@ static int pairing_slot = -1;        // ペアリング中の枠（なければ 
 static stored_device_t pairing_dev;  // ペアリング中のキーボード
 static bool scanning = false;
 static bool direct_pending = false;  // gap_connect の接続待ち
+// いまキーボードに打ってもらうのを待っているパスキー（ボタンでもう一度PCに打ち込むため）
+static bool passkey_waiting = false;
+static uint32_t passkey_value;
+static hci_con_handle_t passkey_handle = HCI_CON_HANDLE_INVALID;
 
 static uint8_t hid_descriptor_storage[1000];  // 2台分のレポートディスクリプタ
 
@@ -60,6 +61,7 @@ static void *tlv_context;
 
 static hog_keyboard_cb_t keyboard_cb;
 static hog_state_cb_t state_cb;
+static hog_passkey_cb_t passkey_cb;
 
 static bool report_log = false;
 
@@ -499,6 +501,7 @@ static void handle_disconnection(const uint8_t *packet) {
     if (i < 0) return;
     printf("[BLE] HHKB #%d：切断されました（理由 0x%02X）\n", i + 1,
            hci_event_disconnection_complete_get_reason(packet));
+    if (passkey_waiting && passkey_handle == handle) passkey_waiting = false;
     slots[i].con_handle = HCI_CON_HANDLE_INVALID;
     slots[i].hids_cid = 0;
     release_all_keys(i);
@@ -596,12 +599,18 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
                sm_event_numeric_comparison_request_get_passkey(packet));
         sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
         break;
-    case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
+    case SM_EVENT_PASSKEY_DISPLAY_NUMBER: {
+        // パスキーは毎回BTstackがランダムに作る。シリアルに表示し、USBキーボードとしてPCにも打ち込む
+        uint32_t passkey = sm_event_passkey_display_number_get_passkey(packet);
+        passkey_waiting = true;
+        passkey_value = passkey;
+        passkey_handle = sm_event_passkey_display_number_get_handle(packet);
         printf("\n****************************************************\n");
-        printf("  キーボードで  %06" PRIu32 "  と入力して Enter を押してください（固定のパスキー）\n",
-               sm_event_passkey_display_number_get_passkey(packet));
+        printf("  キーボードで  %06" PRIu32 "  と入力して Enter を押してください\n", passkey);
         printf("****************************************************\n\n");
+        if (passkey_cb) passkey_cb(passkey);
         break;
+    }
     case SM_EVENT_IDENTITY_CREATED: {
         // ランダムアドレスを使うキーボードは、ペアリングで本当のアドレス（Identity Address）がわかる
         int i = slot_for_handle(sm_event_identity_created_get_handle(packet));
@@ -612,6 +621,7 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         break;
     }
     case SM_EVENT_PAIRING_COMPLETE: {
+        if (sm_event_pairing_complete_get_handle(packet) == passkey_handle) passkey_waiting = false;
         int i = slot_for_handle(sm_event_pairing_complete_get_handle(packet));
         if (i < 0) break;
         uint8_t status = sm_event_pairing_complete_get_status(packet);
@@ -685,8 +695,8 @@ static void apply_security(void) {
     // 従来方式では16バイト未満の鍵を提案してくる機器もあるので、受け入れる範囲を広げる（BTstackの初期値は16のみ）
     sm_set_encryption_key_size_range(7, 16);
     sm_set_io_capabilities(io_caps[io_cap_index]);
-    // パスキーは毎回同じ数字にする（会社PCではシリアルを見られず、ランダムな数字を表示できないため）
-    sm_use_fixed_passkey_in_display_role(HOG_FIXED_PASSKEY);
+    // パスキーは固定にしない（sm_use_fixed_passkey_in_display_role を呼ばない）。BTstackが毎回ランダムに作り、
+    // SM_EVENT_PASSKEY_DISPLAY_NUMBER で知らせてくるので、PCに打ち込んで見せる
     uint8_t auth = SM_AUTHREQ_BONDING;
     if (want_sc) auth |= SM_AUTHREQ_SECURE_CONNECTION;
     if (want_mitm) auth |= SM_AUTHREQ_MITM_PROTECTION;
@@ -694,9 +704,9 @@ static void apply_security(void) {
 }
 
 void hog_host_print_security(void) {
-    printf("[BLE] ペアリングの条件：入出力=%s, MITM保護=%s, Secure Connections=%s, パスキー=%06d（固定）\n",
+    printf("[BLE] ペアリングの条件：入出力=%s, MITM保護=%s, Secure Connections=%s, パスキー=毎回ランダム（PCに打ち込む）\n",
            io_cap_names[io_cap_index], want_mitm ? "要求する" : "要求しない",
-           want_sc ? "使う" : "使わない", HOG_FIXED_PASSKEY);
+           want_sc ? "使う" : "使わない");
 }
 
 void hog_host_cycle_io_capability(void) {
@@ -719,9 +729,10 @@ void hog_host_toggle_sc(void) {
 
 // ---- 公開する関数 ----
 
-void hog_host_init(hog_keyboard_cb_t kb_cb, hog_state_cb_t st_cb) {
+void hog_host_init(hog_keyboard_cb_t kb_cb, hog_state_cb_t st_cb, hog_passkey_cb_t pk_cb) {
     keyboard_cb = kb_cb;
     state_cb = st_cb;
+    passkey_cb = pk_cb;
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         memset(&slots[i], 0, sizeof(slots[i]));
         slots[i].con_handle = HCI_CON_HANDLE_INVALID;
@@ -750,6 +761,13 @@ void hog_host_start(void) {
 void hog_host_start_pairing(void) {
     if (!started) return;
     if (pairing_slot >= 0) {
+        // キーボードとつながってパスキーを待っているなら、同じパスキーをもう一度PCに打ち込む
+        // （この間はボタンを押しても何もしていなかったので、ほかの操作を邪魔しない）
+        if (passkey_waiting && is_connected(pairing_slot) && slots[pairing_slot].con_handle == passkey_handle) {
+            printf("[BLE] パスキーをもう一度打ち込みます\n");
+            if (passkey_cb) passkey_cb(passkey_value);
+            return;
+        }
         // ペアリング中なら探し直す
         if (direct_pending) {
             gap_connect_cancel();

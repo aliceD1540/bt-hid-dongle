@@ -141,11 +141,42 @@ static void on_hog_state(int slot, hog_state_t state) {
     }
 }
 
+// ペアリングのパスキーを、USBキーボードとしてPCに打ち込む（メモ帳などを開いておけば、そこに6桁が出る）。
+// 数字キー（HID 0x1E〜0x27）はUS配列とJIS配列で同じなので、変換を通さずに直接送る。
+// 区切りとして最後にスペースを打つ（Enterは送らない。別の画面にフォーカスがあったときに確定などが起きないように）
+// レポートの間に PASSKEY_TYPE_GAP_MS ずつ待つ（間を空けずに送ると、PC側（特にIMEがオンのとき）が取りこぼす）。
+// パスキー待ちの間にボタンを短く押すと、もう一度打ち込む（hog_host_start_pairing → 同じパスキーでここが呼ばれる）
+#define PASSKEY_TYPE_GAP_MS 25
+
+static void on_passkey(uint32_t passkey) {
+    static const uint8_t digit_keys[10] = {0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26};  // 0〜9
+    static const uint8_t none[6] = {0};
+    char digits[8];
+    snprintf(digits, sizeof(digits), "%06lu", (unsigned long)(passkey % 1000000u));
+    // 6桁＋スペースの「押す・離す」で14個。前の打ち込みが終わっていないなど、キューに空きが足りなければ打たない
+    // （あふれると最後のレポートが上書きされ、数字が抜ける）
+    if (usb_kbd_free_slots() < 14) {
+        printf("[ペアリング] まだ前の打ち込みの途中なので、パスキー %s は打ち込みません\n", digits);
+        return;
+    }
+    printf("[ペアリング] パスキー %s をPCに打ち込みます\n", digits);
+    for (int i = 0; digits[i]; i++) {
+        uint8_t keys[6] = {digit_keys[digits[i] - '0']};
+        usb_kbd_send_after(0, keys, PASSKEY_TYPE_GAP_MS);
+        usb_kbd_send_after(0, none, PASSKEY_TYPE_GAP_MS);  // 同じ数字が続いても2回打たれるように、毎回離す
+    }
+    const uint8_t space[6] = {0x2C};
+    usb_kbd_send_after(0, space, PASSKEY_TYPE_GAP_MS);
+    usb_kbd_send_after(0, none, PASSKEY_TYPE_GAP_MS);
+    // PCからはすべてのキーが離されたように見えるので、変換側の「押されているキー」の記録も消しておく
+    keymap_reset();
+}
+
 // ---- 操作 ----
 
 static void print_help(void) {
     printf("\n--- 操作 ---\n");
-    printf("  ボタン短押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）\n");
+    printf("  ボタン短押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）。パスキー待ちの間なら、パスキーをもう一度打ち込む\n");
     printf("  ボタン5秒長押し / e : ペアリング情報の消去\n");
     printf("  s : いまの状態を表示\n");
     printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
@@ -298,7 +329,7 @@ int main(void) {
     hci_dump_enable_packet_log(false);
 #endif
 
-    hog_host_init(on_keyboard, on_hog_state);
+    hog_host_init(on_keyboard, on_hog_state, on_passkey);
     print_help();
 
     btstack_run_loop_set_timer_handler(&poll_timer, poll_handler);

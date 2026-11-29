@@ -25,8 +25,10 @@ typedef struct {
 
 typedef void (*hog_keyboard_cb_t)(int slot, const hog_keyboard_report_t *report);
 typedef void (*hog_state_cb_t)(int slot, hog_state_t state);
+// ペアリングで、キーボードに打ってもらうパスキー（0〜999999。6桁で、上の桁が0のこともある）が決まったとき
+typedef void (*hog_passkey_cb_t)(uint32_t passkey);
 
-void hog_host_init(hog_keyboard_cb_t keyboard_cb, hog_state_cb_t state_cb);
+void hog_host_init(hog_keyboard_cb_t keyboard_cb, hog_state_cb_t state_cb, hog_passkey_cb_t passkey_cb);
 
 // Bluetoothを起動する（ペアリング済みのキーボードは自動で再接続を待つ。1台もなければペアリング待ちになる）
 void hog_host_start(void);
