@@ -6,7 +6,8 @@
 // - 起動するとBluetoothを起動し、ペアリング済みのキーボードがあれば接続を待つ。なければペアリング待ちになる
 // - ボタン：1回押す＝状態の確認、2回押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
 // - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
-//   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅
+//   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
+//   点灯のまま落ち着いている間は暗くする（状態が変わったときと1回押しのときは、しばらく明るく点ける）
 // - 本体LED：電源が入ってしばらく点灯し、落ち着いたら消える（PCに認識されて、ペアリング済みのキーボードが
 //   全部つながったら。遅くとも起動から30秒で消える）
 // - シリアルからも操作できる（h でヘルプ）
@@ -129,16 +130,23 @@ static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
 }
 
 static void on_hog_state(int slot, hog_state_t state) {
-    led_t *led = &leds[slot];
+    led_pattern_t pattern;
     switch (state) {
-    case HOG_STATE_READY:       led_set_pattern(led, LED_PATTERN_ON); break;
-    case HOG_STATE_SCANNING:    led_set_pattern(led, LED_PATTERN_BLINK_SLOW); break;
-    case HOG_STATE_CONNECTING:  led_set_pattern(led, LED_PATTERN_BLINK_FAST); break;
+    case HOG_STATE_READY:       pattern = LED_PATTERN_ON; break;
+    case HOG_STATE_SCANNING:    pattern = LED_PATTERN_BLINK_SLOW; break;
+    case HOG_STATE_CONNECTING:  pattern = LED_PATTERN_BLINK_FAST; break;
     case HOG_STATE_WAIT_DEVICE:
     case HOG_STATE_IDLE:
     case HOG_STATE_OFF:
-    default:                    led_set_pattern(led, LED_PATTERN_OFF); break;
+    default:                    pattern = LED_PATTERN_OFF; break;
     }
+    if (pattern == leds[slot].pattern) return;
+    led_set_pattern(&leds[slot], pattern);
+
+    // 接続状況が変わったら（つながった・切れた・ペアリング待ちになったなど）、
+    // 変わった方だけでなく両方のLEDをしばらく明るく点ける（もう片方の状態も見やすいように）
+    uint32_t now = btstack_run_loop_get_time_ms();
+    for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) led_wake(&leds[i], now);
 }
 
 // ペアリングのパスキーを、USBキーボードとしてPCに打ち込む（メモ帳などを開いておけば、そこに6桁が出る）。
@@ -252,6 +260,7 @@ static void poll_handler(btstack_timer_source_t *ts) {
         // （本体LEDでの台数の表示の再開は #14 で入れる。それまではシリアルに状態を出すだけ）
         printf("[ボタン] 1回押し → 状態の確認\n");
         hog_host_print_status();
+        for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) led_wake(&leds[i], now);  // しばらく明るく点ける
         break;
     case BUTTON_EVENT_DOUBLE:
         printf("[ボタン] 2回押し → ペアリング開始\n");

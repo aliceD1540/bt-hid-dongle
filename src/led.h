@@ -10,14 +10,26 @@ typedef enum {
     LED_PATTERN_BLINK_FAST,  // 0.1秒ごとに点滅：接続処理中
 } led_pattern_t;
 
+// 明るさ（PWMで変える）
+// 点灯のまま落ち着いている間は暗くする。led_wake() を呼ぶと（接続状況が変わったときやボタンの1回押しのとき）、
+// LED_BRIGHT_HOLD_MS の間だけ明るく点け、そのあと LED_FADE_MS かけて LED_DIM_LEVEL まで暗くする。
+// 点滅（ペアリング待ち・接続処理中・長押し中）はいつも明るく光らせる
+#define LED_LEVEL_MAX      1000  // 明るさの段階（見た目の明るさ。PWMのデューティ比は2乗で決める）
+#define LED_DIM_LEVEL      250   // 落ち着いたときの明るさ（LED_LEVEL_MAX に対して。デューティ比で約6%）
+#define LED_BRIGHT_HOLD_MS 3000  // 状態が変わってから明るく点けておく時間
+#define LED_FADE_MS        1000  // 明るい状態から暗い状態に変わるまでの時間
+
 typedef struct {
     uint          pin;
     led_pattern_t pattern;
     bool          override_active;   // trueの間は pattern の代わりに override_pattern で光らせる
     led_pattern_t override_pattern;  // （ボタンの長押しを知らせるときなど）
+    uint32_t      bright_until_ms;   // この時刻までは明るく点ける（そのあと暗くしていく）
 } led_t;
 
 void led_init(led_t *led, uint pin);
 void led_set_pattern(led_t *led, led_pattern_t pattern);
-// 定期的に呼んでGPIOに反映する
+// しばらく明るく点ける（接続状況が変わったときや、1回押しで状態を確認したとき）
+void led_wake(led_t *led, uint32_t now_ms);
+// 定期的に呼んでGPIO（PWM）に反映する
 void led_update(led_t *led, uint32_t now_ms);

@@ -49,6 +49,7 @@ target_include_directories(bt_hid_dongle PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 
 target_link_libraries(bt_hid_dongle
     pico_stdlib
+    hardware_pwm           # LEDの明るさ（PWM）
     pico_cyw43_arch_none   # Wi-Fi（lwIP）は使わない
     pico_btstack_cyw43     # CYW43のBluetooth
     pico_btstack_ble       # BLE（HID over GATTのホスト）
