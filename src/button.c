@@ -18,6 +18,9 @@ void button_init(button_t *b, uint pin, uint32_t long_press_ms) {
     b->pressed_at_ms = 0;
     b->long_fired = b->stable_pressed;  // 押しっぱなし起動では長押しを出さない
     b->last_held_ms = 0;
+    b->single_pending = false;
+    b->second_press = false;
+    b->released_at_ms = 0;
 }
 
 bool button_raw_pressed(const button_t *b) {
@@ -38,15 +41,40 @@ button_event_t button_poll(button_t *b, uint32_t now_ms) {
         if (b->stable_pressed) {
             b->pressed_at_ms = now_ms;
             b->long_fired = false;
+            // 1回目のあと、待っている間に押した → 2回目
+            if (b->single_pending) {
+                b->single_pending = false;
+                b->second_press = true;
+            }
             return BUTTON_EVENT_PRESSED;
         }
         b->last_held_ms = now_ms - b->pressed_at_ms;
-        return b->long_fired ? BUTTON_EVENT_RELEASED : BUTTON_EVENT_SHORT;
+        if (b->long_fired) {
+            b->second_press = false;
+            return BUTTON_EVENT_RELEASED;
+        }
+        if (b->second_press) {
+            b->second_press = false;
+            return BUTTON_EVENT_DOUBLE;
+        }
+        // 1回目を離した。2回目が来るかどうか待つ
+        b->single_pending = true;
+        b->released_at_ms = now_ms;
+        return BUTTON_EVENT_NONE;
+    }
+
+    // 1回目を離してから一定時間、次の押下がなければ1回押しと決める
+    if (b->single_pending && !b->stable_pressed &&
+        (now_ms - b->released_at_ms) >= BUTTON_DOUBLE_PRESS_MS) {
+        b->single_pending = false;
+        return BUTTON_EVENT_SINGLE;
     }
 
     if (b->stable_pressed && !b->long_fired &&
         (now_ms - b->pressed_at_ms) >= b->long_press_ms) {
+        // 長押し（2回目を押したまま長押しになった場合も、長押しとして扱う）
         b->long_fired = true;
+        b->second_press = false;
         return BUTTON_EVENT_LONG;
     }
     return BUTTON_EVENT_NONE;
