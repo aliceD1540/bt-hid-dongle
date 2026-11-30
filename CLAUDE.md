@@ -185,3 +185,18 @@ PCはJIS配列として解釈するので、US配列で打ちたい文字を、J
 - 依存ライブラリは、それぞれ元のライセンスに従う：Pico SDK（BSD-3-Clause）、TinyUSB（MIT）、BTstack（BlueKitchenの独自ライセンス。Raspberry Piの使用許諾 `LICENSE.RP` により、Pico W・Pico WH・Pico 2 W・Pico 2 WH・RM2 とそれらを使った製品でのみ使える）
 - READMEに「Pico SDK同梱のBTstackを使用（BTstackのライセンスに従う）」と明記してある
 - `src/btstack_config.h` は pico-examples（BSD-3-Clause）の設定を元にしている
+
+## 有線キーボード用USBポート（将来の拡張・要件）
+
+Bluetoothと同様に、有線キーボードも2台同時に接続できるようにする。PIO-USB（Pico-PIO-USB）で、USBホストのポート（USB-Aメス端子）を2つ増設する。
+
+| ポート | D+ | D− | GND | 電源 |
+|---|---|---|---|---|
+| USBポート1 | GP2（4番ピン） | GP3（5番ピン） | 3番ピン | VBUS（40番ピン） |
+| USBポート2 | GP4（6番ピン） | GP5（7番ピン） | 8番ピン | VBUS（40番ピン） |
+
+- D−はD+の次の番号のGPIOにする（Pico-PIO-USBの初期設定）
+- 2台の有線キーボードからの入力も、Bluetoothの2台と同じく「合成 → 変換」の流れに入れる（入力元は最大4台）
+- 実装時に確認すること：Pico-PIO-USBで2ポート同時に使えるか（設定方法）、Bluetooth用のチップ（CYW43）の通信で使っているPIOとぶつからないか、PIO-USBに専用のCPUコアが必要か
+- RP2350の初期ロット（A2）には、エラッタRP2350-E9（入力ピンのリーク電流）がある。チップの刻印がA2の場合は、D+とD−に外付けのプルダウン抵抗（8.2kΩ以下）が必要になる可能性がある。A4では修正済み
+- 電源はPCのUSBポートからVBUS経由で取る（USB 2.0で合計500mA）。電流を多く使うキーボード（RGBライティングなど）2台では足りない可能性がある
