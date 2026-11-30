@@ -1,12 +1,53 @@
 #include "button.h"
 
 #include "hardware/gpio.h"
+#include "hardware/sync.h"
+#include "hardware/structs/ioqspi.h"
+#include "hardware/structs/sio.h"
 
 #define DEBOUNCE_MS 20
 
-void button_init(button_t *b, uint pin, uint32_t long_press_ms) {
+// 本体のBOOTSELボタンを読む（pico-examples の picoboard/button と同じ方法）。
+// BOOTSELボタンはフラッシュのCS（チップセレクト）ピンにつながっていて、CSピンの出力を一時的に止めて
+// ピンの電圧を読むことで、押されているかどうかがわかる。その間（数十µs）はフラッシュが読めないので、
+// - この関数はRAMに置く（フラッシュ上のプログラムを実行しない）
+// - 割り込みを止める（割り込みの処理はフラッシュ上にあるので、途中で呼ばれると動けなくなる）
+// ペアリング情報の保存（TLV、フラッシュへの書き込み）は、BTstackの処理の中で行われる。ボタンの読み取りも
+// 同じメインループのタイマー（main.c の poll_handler）から呼ぶので、両方が同時に動くことはない。
+// また、割り込みを止めているので、読み取りの途中で割り込みからフラッシュに触れることもない
+static bool __no_inline_not_in_flash_func(bootsel_pressed)(void) {
+    const uint CS_PIN_INDEX = 1;
+    uint32_t flags = save_and_disable_interrupts();
+
+    // CSピンの出力を止める（ボタンが押されていなければ、プルアップでHIGHになる）
+    hw_write_masked(&ioqspi_hw->io[CS_PIN_INDEX].ctrl,
+                    GPIO_OVERRIDE_LOW << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                    IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+
+    // ピンの電圧が落ち着くまで少し待つ（sleep_us などはフラッシュ上にあるので使えない）
+    for (volatile int i = 0; i < 1000; ++i) {
+    }
+
+#if PICO_RP2040
+    const uint32_t cs_bit = 1u << 1;
+#else
+    const uint32_t cs_bit = SIO_GPIO_HI_IN_QSPI_CSN_BITS;
+#endif
+    bool pressed = !(sio_hw->gpio_hi_in & cs_bit);  // 押すとLOW
+
+    // CSピンを元に戻す
+    hw_write_masked(&ioqspi_hw->io[CS_PIN_INDEX].ctrl,
+                    GPIO_OVERRIDE_NORMAL << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                    IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+
+    restore_interrupts(flags);
+    return pressed;
+}
+
+void button_init(button_t *b, uint pin, uint32_t long_press_ms, bool use_bootsel) {
     b->pin = pin;
     b->long_press_ms = long_press_ms;
+    b->use_bootsel = use_bootsel;
     gpio_init(pin);
     gpio_set_dir(pin, GPIO_IN);
     gpio_pull_up(pin);
@@ -24,7 +65,8 @@ void button_init(button_t *b, uint pin, uint32_t long_press_ms) {
 }
 
 bool button_raw_pressed(const button_t *b) {
-    return !gpio_get(b->pin);  // 押すとLOW
+    if (!gpio_get(b->pin)) return true;  // 外付けのボタン（押すとLOW）
+    return b->use_bootsel && bootsel_pressed();
 }
 
 button_event_t button_poll(button_t *b, uint32_t now_ms) {

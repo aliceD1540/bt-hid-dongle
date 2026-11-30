@@ -52,3 +52,60 @@ void led_update(led_t *led, uint32_t now_ms) {
     // LED_LEVEL_MAX のときは周期より大きい値になり、ずっとHIGH（全点灯）になる
     pwm_set_gpio_level(led->pin, (uint16_t)(level * level / 100));
 }
+
+// ---- 点灯と消灯の長さを並べた列の再生 ----
+
+void led_seq_init(led_seq_t *s) {
+    s->steps = NULL;
+    s->n = 0;
+    s->idx = 0;
+    s->step_start_ms = 0;
+    s->cycles = 0;
+    s->next_pending = false;
+    s->next_steps = NULL;
+    s->next_n = 0;
+}
+
+void led_seq_play(led_seq_t *s, const uint16_t *steps, int n, uint32_t now_ms) {
+    s->steps = steps;
+    s->n = steps ? n : 0;
+    s->idx = 0;
+    s->step_start_ms = now_ms;
+    s->cycles = 0;
+    s->next_pending = false;
+}
+
+void led_seq_play_next_cycle(led_seq_t *s, const uint16_t *steps, int n, uint32_t now_ms) {
+    if (s->n == 0) {
+        led_seq_play(s, steps, n, now_ms);
+        return;
+    }
+    if (steps == s->steps) {
+        s->next_pending = false;  // いま再生している列に戻すなら、切り替えは要らない
+        return;
+    }
+    s->next_pending = true;
+    s->next_steps = steps;
+    s->next_n = steps ? n : 0;
+}
+
+bool led_seq_update(led_seq_t *s, uint32_t now_ms) {
+    if (s->n == 0) return false;
+    // しばらく呼ばれなかったときに、追いつくまで何周も回らないように（ふだんは起きない）
+    if (now_ms - s->step_start_ms > 10000) s->step_start_ms = now_ms;
+    while (now_ms - s->step_start_ms >= s->steps[s->idx]) {
+        s->step_start_ms += s->steps[s->idx];
+        if (++s->idx < s->n) continue;
+        // 列の終わり。頭に戻る（切り替えを待っていれば、ここで切り替える）
+        s->idx = 0;
+        s->cycles++;
+        if (s->next_pending) {
+            s->next_pending = false;
+            s->steps = s->next_steps;
+            s->n = s->next_n;
+            s->cycles = 0;
+            if (s->n == 0) return false;
+        }
+    }
+    return (s->idx % 2) == 0;  // 偶数番目の区間が点灯
+}

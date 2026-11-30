@@ -31,6 +31,7 @@ add_executable(bt_hid_dongle
     src/main.c
     src/button.c
     src/led.c
+    src/onboard_led.c
     src/hog_host.c
     src/keymap.c
     src/usb_kbd.c
@@ -71,6 +72,16 @@ target_compile_definitions(bt_hid_dongle PRIVATE
 option(BT_DEBUG_LOG "BTstack内部の詳しいログをシリアルに出す" OFF)
 if (BT_DEBUG_LOG)
     target_compile_definitions(bt_hid_dongle PRIVATE WANT_HCI_DUMP=1)
+endif()
+
+# 本体LEDで状態（つながっている台数など）を示す（初期値はオン）
+# 外付けのLEDを付けていて、本体LEDの点滅が気になるときは消せる
+# 消すとき：cmake -S . -B build -G Ninja -DONBOARD_LED_STATUS=OFF
+option(ONBOARD_LED_STATUS "本体LEDで状態を示す" ON)
+if (ONBOARD_LED_STATUS)
+    target_compile_definitions(bt_hid_dongle PRIVATE ONBOARD_LED_STATUS=1)
+else()
+    target_compile_definitions(bt_hid_dongle PRIVATE ONBOARD_LED_STATUS=0)
 endif()
 
 # dongle.gatt から GATTデータベースのヘッダー（dongle.h）を生成する
