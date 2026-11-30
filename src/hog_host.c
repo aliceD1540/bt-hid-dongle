@@ -584,7 +584,7 @@ static const char *pairing_failed_reason_name(uint8_t reason) {
     }
 }
 
-// ペアリング待ち（ボタンの短押しなど）で、いま接続しているキーボードとの接続か
+// ペアリング待ち（ボタンの2回押しなど）で、いま接続しているキーボードとの接続か
 static bool is_pairing_connection(hci_con_handle_t handle) {
     return pairing_slot >= 0 && slot_for_handle(handle) == pairing_slot;
 }
@@ -608,7 +608,7 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         hci_con_handle_t handle = sm_event_passkey_display_number_get_handle(packet);
         // ペアリング待ちでないとき（ペアリング済みのキーボードの再接続など）のペアリングは受け付けない
         if (!is_pairing_connection(handle)) {
-            printf("[BLE] ペアリング待ちではないので、ペアリングを断ります（ペアリングするときはボタンを短く押す）\n");
+            printf("[BLE] ペアリング待ちではないので、ペアリングを断ります（ペアリングするときはボタンを2回押す）\n");
             sm_bonding_decline(handle);
             gap_disconnect(handle);
             break;
@@ -642,7 +642,7 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             // ペアリング待ちでないのにペアリングが完了した（通常は起きない。上のパスキーの段階で断っている）。
             // この接続で保存された鍵は使わない。同じアドレスの鍵を消して切断し、ペアリングし直すまで自動接続しない
             printf("[BLE] HHKB #%d：ペアリング待ちではないペアリングだったので、受け付けません。"
-                   "ボタンを短く押してペアリングし直してください\n", i + 1);
+                   "ボタンを2回押してペアリングし直してください\n", i + 1);
             gap_delete_bonding(slots[i].dev.addr_type, slots[i].dev.addr);
             slots[i].reenc_failed = true;
             gap_disconnect(slots[i].con_handle);
@@ -667,7 +667,7 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             printf("[BLE] HHKB #%d：ペアリングに失敗しました（status 0x%02X, reason 0x%02X：%s）\n", i + 1, status,
                    reason, pairing_failed_reason_name(reason));
 #if WANT_HCI_DUMP
-            printf("[BLE] 条件を変えて試すときは、i / m / c で切り替えてから p（またはボタン短押し）\n");
+            printf("[BLE] 条件を変えて試すときは、i / m / c で切り替えてから p（またはボタンの2回押し）\n");
 #endif
             hog_host_print_security();
             gap_disconnect(slots[i].con_handle);
@@ -683,7 +683,7 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             connect_hid_service(i);
         } else {
             // キーボード側でペアリング情報が消えている場合など。ペアリングし直すまで自動接続しない
-            printf("[BLE] HHKB #%d：再暗号化に失敗しました（status 0x%02X）。ボタンを短く押してペアリングし直してください\n",
+            printf("[BLE] HHKB #%d：再暗号化に失敗しました（status 0x%02X）。ボタンを2回押してペアリングし直してください\n",
                    i + 1, status);
             slots[i].reenc_failed = true;
             gap_disconnect(slots[i].con_handle);

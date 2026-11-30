@@ -4,7 +4,7 @@
 // - 変換は keymap.c。シリアルに「JIS配列のPCではこう見える」を表示する（US配列のPCのままで確かめられる）
 // - USBは「キーボード（HID）＋シリアル（CDC、ログ用）＋書き込み用のリセット口」
 // - 起動するとBluetoothを起動し、ペアリング済みのキーボードがあれば接続を待つ。なければペアリング待ちになる
-// - ボタン：短く押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
+// - ボタン：1回押す＝状態の確認、2回押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
 // - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
 //   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅
 // - 本体LED：電源が入ってしばらく点灯し、落ち着いたら消える（PCに認識されて、ペアリング済みのキーボードが
@@ -145,7 +145,7 @@ static void on_hog_state(int slot, hog_state_t state) {
 // 数字キー（HID 0x1E〜0x27）はUS配列とJIS配列で同じなので、変換を通さずに直接送る。
 // 区切りとして最後にスペースを打つ（Enterは送らない。別の画面にフォーカスがあったときに確定などが起きないように）
 // レポートの間に PASSKEY_TYPE_GAP_MS ずつ待つ（間を空けずに送ると、PC側（特にIMEがオンのとき）が取りこぼす）。
-// パスキー待ちの間にボタンを短く押すと、もう一度打ち込む（hog_host_start_pairing → 同じパスキーでここが呼ばれる）
+// パスキー待ちの間にボタンを2回押すと、もう一度打ち込む（hog_host_start_pairing → 同じパスキーでここが呼ばれる）
 #define PASSKEY_TYPE_GAP_MS 25
 
 static void on_passkey(uint32_t passkey) {
@@ -176,7 +176,8 @@ static void on_passkey(uint32_t passkey) {
 
 static void print_help(void) {
     printf("\n--- 操作 ---\n");
-    printf("  ボタン短押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）。パスキー待ちの間なら、パスキーをもう一度打ち込む\n");
+    printf("  ボタン1回押し : 状態の確認（いまはシリアルに状態を表示するだけ。PCには何も打ち込まない）\n");
+    printf("  ボタン2回押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）。ペアリング中なら探し直し、パスキー待ちの間なら、パスキーをもう一度打ち込む\n");
     printf("  ボタン5秒長押し / e : ペアリング情報の消去\n");
     printf("  s : いまの状態を表示\n");
     printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
@@ -246,8 +247,14 @@ static void poll_handler(btstack_timer_source_t *ts) {
     if (c != PICO_ERROR_TIMEOUT) handle_serial_command(c);
 
     switch (button_poll(&button, now)) {
-    case BUTTON_EVENT_SHORT:
-        printf("[ボタン] 短押し → ペアリング開始\n");
+    case BUTTON_EVENT_SINGLE:
+        // 状態の確認。押したときにフォーカスのある窓に文字が入らないよう、PCには何も打ち込まない
+        // （本体LEDでの台数の表示の再開は #14 で入れる。それまではシリアルに状態を出すだけ）
+        printf("[ボタン] 1回押し → 状態の確認\n");
+        hog_host_print_status();
+        break;
+    case BUTTON_EVENT_DOUBLE:
+        printf("[ボタン] 2回押し → ペアリング開始\n");
         hog_host_start_pairing();
         break;
     case BUTTON_EVENT_LONG:
