@@ -42,8 +42,10 @@ void keymap_reset(void);
 void keymap_set_enabled(bool enabled);
 bool keymap_enabled(void);
 
-// 変換のログ（「JIS配列のPCではこう見える」の表示）のオン・オフ
+// 変換のログ（「JIS配列のPCではこう見える」の表示）のオン・オフ。
+// 入力した記号がシリアルに出るので、初期値は通常版ではオフ、調査用のビルド（BT_DEBUG_LOG=ON）ではオン
 void keymap_set_log(bool enabled);
+bool keymap_log_enabled(void);
 
 // ログ用：US配列 / JIS配列（Windowsの日本語106/109キー）で、そのキーが出す文字。文字でなければNULL
 const char *keymap_us_char(uint8_t key, bool shift);
