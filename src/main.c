@@ -181,7 +181,6 @@ static void print_help(void) {
     printf("  s : いまの状態を表示\n");
     printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
     printf("  x : US→JIS変換のオン・オフ\n");
-    printf("  a : Altの単独押しでのIME切り替え（左＝無変換、右＝変換）のオン・オフ\n");
     printf("  l : 変換のログ（JIS配列のPCでの見え方）のオン・オフ（いま：%s）\n", keymap_log_enabled() ? "オン" : "オフ");
     printf("  v : 受け取った／送ったレポートをすべて表示するかのオン・オフ\n");
 #if WANT_HCI_DUMP
@@ -217,10 +216,6 @@ static void handle_serial_command(int c) {
     case 'x':
         keymap_set_enabled(!keymap_enabled());
         printf("[変換] US→JIS変換：%s\n", keymap_enabled() ? "オン" : "オフ（そのまま送る）");
-        break;
-    case 'a':
-        keymap_set_ime_enabled(!keymap_ime_enabled());
-        printf("[IME] Altの単独押しでのIME切り替え：%s\n", keymap_ime_enabled() ? "オン" : "オフ");
         break;
     case 'l':
         keymap_set_log(!keymap_log_enabled());

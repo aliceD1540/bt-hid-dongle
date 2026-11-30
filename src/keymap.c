@@ -109,59 +109,9 @@ static bool log_enabled = true;   // 調査用のビルド
 static bool log_enabled = false;  // 通常版（入力した記号がシリアルに出ないように）
 #endif
 
-// ---- IMEの切り替え（CLAUDE.md の要件4） ----
-// 左Altを単独で押して離したら「無変換」（IMEオフ）、右Altなら「変換」（IMEオン）を送る。
-// 「単独」＝Altを押してから離すまで、ほかのキーも修飾キーも押していない。
-#define IME_KEY_LEFT_ALT  0x8B  // 無変換
-#define IME_KEY_RIGHT_ALT 0x8A  // 変換
-// Altだけを押して離すと、Windowsはアプリのメニューバーを選んだ状態にする（そのあとのIMEキーが吸い込まれる）。
-// それを防ぐため、Altを離す直前に、ふだん使わないキーを一瞬押したことにする（AutoHotkeyの MenuMaskKey と同じ考え方）
-#define MENU_MASK_KEY 0x73  // F24
-
-static bool ime_enabled = true;
-static uint8_t prev_in_mods = 0;
-static bool alt_alone[2] = {false, false};  // [0]＝左Alt、[1]＝右Alt
-
-void keymap_set_ime_enabled(bool e) {
-    ime_enabled = e;
-}
-
-bool keymap_ime_enabled(void) {
-    return ime_enabled;
-}
-
 void keymap_reset(void) {
     n_pressed = 0;
     memset(&last_out, 0, sizeof(last_out));
-    prev_in_mods = 0;
-    alt_alone[0] = alt_alone[1] = false;
-}
-
-// Altの単独押しを見張る。単独で押して離されたAltがあれば、そのIMEキーを返す（なければ0）
-static uint8_t detect_alt_tap(const hid_kbd_report_t *in) {
-    static const uint8_t alt_bits[2] = {HID_MOD_LALT, HID_MOD_RALT};
-    static const uint8_t ime_keys[2] = {IME_KEY_LEFT_ALT, IME_KEY_RIGHT_ALT};
-    bool any_key = false;
-    for (int i = 0; i < 6; i++) {
-        if (in->keys[i]) any_key = true;
-    }
-    uint8_t ime_key = 0;
-    for (int side = 0; side < 2; side++) {
-        uint8_t bit = alt_bits[side];
-        bool now = (in->modifiers & bit) != 0;
-        bool before = (prev_in_mods & bit) != 0;
-        bool others = (in->modifiers & (uint8_t)~bit) != 0;
-        if (now && !before) {
-            alt_alone[side] = !any_key && !others;  // 押した瞬間：ほかに何も押していなければ「単独」の候補
-        } else if (now && before) {
-            if (any_key || others) alt_alone[side] = false;  // 押している間にほかのキーを押したら組み合わせ
-        } else if (!now && before) {
-            if (alt_alone[side] && !any_key && ime_enabled) ime_key = ime_keys[side];
-            alt_alone[side] = false;
-        }
-    }
-    prev_in_mods = in->modifiers;
-    return ime_key;
 }
 
 void keymap_set_enabled(bool e) {
@@ -214,8 +164,6 @@ static void log_new_key(const pressed_t *p, uint8_t user_mods, uint8_t out_mods,
 
 int keymap_process(const hid_kbd_report_t *in, hid_kbd_report_t out[KEYMAP_MAX_OUT]) {
     const uint8_t combo_mods = (uint8_t)~HID_MOD_SHIFT;  // Ctrl・Alt・GUI
-    const hid_kbd_report_t before = last_out;           // この呼び出しの前にPCへ送った状態
-    uint8_t ime_key = detect_alt_tap(in);
     bool user_shift = (in->modifiers & HID_MOD_SHIFT) != 0;
     bool combo = (in->modifiers & combo_mods) != 0;
 
@@ -270,20 +218,6 @@ int keymap_process(const hid_kbd_report_t *in, hid_kbd_report_t out[KEYMAP_MAX_O
     // 5. 新しいキーと同時にShiftが変わるときは、先にShiftだけを切り替えたレポートを送る
     //    （同じレポートで送ると、PCがキーを先に処理して、違う文字になることがある）
     int count = 0;
-
-    // 6. Altの単独押し：Altを離す前に、メニュー抑止のキーを一瞬押す（Altを押したまま）
-    if (ime_key) {
-        hid_kbd_report_t mask = before;
-        for (int i = 0; i < 6; i++) {
-            if (mask.keys[i] == 0) {
-                mask.keys[i] = MENU_MASK_KEY;
-                break;
-            }
-        }
-        out[count++] = mask;
-        out[count++] = before;
-    }
-
     bool shift_changed = (mods & HID_MOD_SHIFT) != (last_out.modifiers & HID_MOD_SHIFT);
     if (shift_changed && n_pressed > n_kept) {
         hid_kbd_report_t pre = {.modifiers = mods};
@@ -295,22 +229,5 @@ int keymap_process(const hid_kbd_report_t *in, hid_kbd_report_t out[KEYMAP_MAX_O
     }
     out[count++] = full;
     last_out = full;
-
-    // 7. Altを離したあとで、IMEキー（無変換・変換）を押して離す
-    if (ime_key) {
-        hid_kbd_report_t tap = full;
-        for (int i = 0; i < 6; i++) {
-            if (tap.keys[i] == 0) {
-                tap.keys[i] = ime_key;
-                break;
-            }
-        }
-        out[count++] = tap;
-        out[count++] = full;
-        if (log_enabled) {
-            printf("[IME] %sを単独で押した → %s\n", ime_key == IME_KEY_LEFT_ALT ? "左Alt" : "右Alt",
-                   ime_key == IME_KEY_LEFT_ALT ? "無変換（IMEオフ）" : "変換（IMEオン）");
-        }
-    }
     return count;
 }

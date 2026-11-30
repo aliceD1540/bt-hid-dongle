@@ -24,16 +24,12 @@ typedef struct {
 } hid_kbd_report_t;
 
 // keymap_process が一度に作るレポートの最大数
-#define KEYMAP_MAX_OUT 6
+#define KEYMAP_MAX_OUT 2
 
 // 入力の状態から、PCへ送るレポートを作る。送るレポートの数を返す（out[0] から順に送る）。
 // 通常は1つ。新しいキーと同時にShiftが変わるときは、Shiftだけを先に切り替えたものを含めて2つ。
-// Altの単独押しでIMEを切り替えるときは、さらにメニュー抑止とIMEキーの分が加わる
+// Ctrl・Alt・GUIとの組み合わせは変換しない（Alt+` は、JISのPCには Alt＋半角/全角 として届き、IMEの切り替えになる）
 int keymap_process(const hid_kbd_report_t *in, hid_kbd_report_t out[KEYMAP_MAX_OUT]);
-
-// IMEの切り替え（左Alt単独＝無変換、右Alt単独＝変換）のオン・オフ
-void keymap_set_ime_enabled(bool enabled);
-bool keymap_ime_enabled(void);
 
 // 押されているキーの記録を消す（キーボードが切断されたときなど）
 void keymap_reset(void);
