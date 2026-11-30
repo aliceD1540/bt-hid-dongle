@@ -182,13 +182,14 @@ static void print_help(void) {
     printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
     printf("  x : US→JIS変換のオン・オフ\n");
     printf("  a : Altの単独押しでのIME切り替え（左＝無変換、右＝変換）のオン・オフ\n");
-    printf("  l : 変換のログ（JIS配列のPCでの見え方）のオン・オフ\n");
+    printf("  l : 変換のログ（JIS配列のPCでの見え方）のオン・オフ（いま：%s）\n", keymap_log_enabled() ? "オン" : "オフ");
     printf("  v : 受け取った／送ったレポートをすべて表示するかのオン・オフ\n");
-    printf("  i : ペアリング時に名乗る入出力の能力を切り替える（調査用）\n");
-    printf("  m : MITM保護の要求を切り替える（調査用）\n");
-    printf("  c : Secure Connectionsの使用を切り替える（調査用）\n");
 #if WANT_HCI_DUMP
-    printf("  w : Bluetoothチップとのやり取り（HCIのパケット）の表示のオン・オフ（BT_DEBUG_LOG=ON のときだけ）\n");
+    printf("  --- 調査用（BT_DEBUG_LOG=ON のビルドだけ）---\n");
+    printf("  i : ペアリング時に名乗る入出力の能力を切り替える\n");
+    printf("  m : MITM保護の要求を切り替える\n");
+    printf("  c : Secure Connectionsの使用を切り替える\n");
+    printf("  w : Bluetoothチップとのやり取り（HCIのパケット）の表示のオン・オフ\n");
 #endif
     printf("  h : この表示\n\n");
     hog_host_print_security();
@@ -221,21 +222,22 @@ static void handle_serial_command(int c) {
         keymap_set_ime_enabled(!keymap_ime_enabled());
         printf("[IME] Altの単独押しでのIME切り替え：%s\n", keymap_ime_enabled() ? "オン" : "オフ");
         break;
-    case 'l': {
-        static bool log_on = true;
-        log_on = !log_on;
-        keymap_set_log(log_on);
-        printf("[変換] 変換のログ：%s\n", log_on ? "オン" : "オフ");
+    case 'l':
+        keymap_set_log(!keymap_log_enabled());
+        printf("[変換] 変換のログ：%s\n", keymap_log_enabled() ? "オン" : "オフ");
         break;
-    }
     case 'v':
         verbose = !verbose;
         hog_host_set_report_log(verbose);
         printf("[ログ] すべてのレポートの表示：%s\n", verbose ? "オン" : "オフ");
         break;
+#if WANT_HCI_DUMP
+    // ペアリングの条件の切り替えは、調査用のビルドだけで使える
+    // （通常版では、PC上のプログラムがCOMポートから条件を変えられないように）
     case 'i': hog_host_cycle_io_capability(); break;
     case 'm': hog_host_toggle_mitm(); break;
     case 'c': hog_host_toggle_sc(); break;
+#endif
     case 'h': case '?': print_help(); break;
     case '\r': case '\n': break;
     default: printf("不明なコマンド '%c'（h でヘルプ）\n", c); break;

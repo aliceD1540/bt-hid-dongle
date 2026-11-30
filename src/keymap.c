@@ -103,7 +103,11 @@ static pressed_t pressed[6];
 static int n_pressed = 0;
 static hid_kbd_report_t last_out;
 static bool enabled = true;
-static bool log_enabled = true;
+#if WANT_HCI_DUMP
+static bool log_enabled = true;   // 調査用のビルド
+#else
+static bool log_enabled = false;  // 通常版（入力した記号がシリアルに出ないように）
+#endif
 
 // ---- IMEの切り替え（CLAUDE.md の要件4） ----
 // 左Altを単独で押して離したら「無変換」（IMEオフ）、右Altなら「変換」（IMEオン）を送る。
@@ -170,6 +174,10 @@ bool keymap_enabled(void) {
 
 void keymap_set_log(bool e) {
     log_enabled = e;
+}
+
+bool keymap_log_enabled(void) {
+    return log_enabled;
 }
 
 static bool report_has_key(const hid_kbd_report_t *r, uint8_t key) {

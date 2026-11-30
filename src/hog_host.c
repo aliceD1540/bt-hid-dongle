@@ -666,7 +666,9 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             uint8_t reason = sm_event_pairing_complete_get_reason(packet);
             printf("[BLE] HHKB #%d：ペアリングに失敗しました（status 0x%02X, reason 0x%02X：%s）\n", i + 1, status,
                    reason, pairing_failed_reason_name(reason));
+#if WANT_HCI_DUMP
             printf("[BLE] 条件を変えて試すときは、i / m / c で切り替えてから p（またはボタン短押し）\n");
+#endif
             hog_host_print_security();
             gap_disconnect(slots[i].con_handle);
         }
