@@ -584,27 +584,40 @@ static const char *pairing_failed_reason_name(uint8_t reason) {
     }
 }
 
+// ペアリング待ち（ボタンの短押しなど）で、いま接続しているキーボードとの接続か
+static bool is_pairing_connection(hci_con_handle_t handle) {
+    return pairing_slot >= 0 && slot_for_handle(handle) == pairing_slot;
+}
+
 static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
     (void)channel;
     (void)size;
     if (packet_type != HCI_EVENT_PACKET) return;
 
     switch (hci_event_packet_get_type(packet)) {
+    // パスキーを使わない方式は受け付けない（apply_security() でパスキー方式だけを許しているので、通常は来ない）
     case SM_EVENT_JUST_WORKS_REQUEST:
-        printf("[BLE] ペアリング（Just Works）\n");
-        sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
+        printf("[BLE] パスキーを使わないペアリング（Just Works）を求められたので断ります\n");
+        sm_bonding_decline(sm_event_just_works_request_get_handle(packet));
         break;
     case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
-        printf("[BLE] ペアリング（数値比較）：%06" PRIu32 "\n",
-               sm_event_numeric_comparison_request_get_passkey(packet));
-        sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
+        printf("[BLE] パスキーを使わないペアリング（数値比較）を求められたので断ります\n");
+        sm_bonding_decline(sm_event_numeric_comparison_request_get_handle(packet));
         break;
     case SM_EVENT_PASSKEY_DISPLAY_NUMBER: {
+        hci_con_handle_t handle = sm_event_passkey_display_number_get_handle(packet);
+        // ペアリング待ちでないとき（ペアリング済みのキーボードの再接続など）のペアリングは受け付けない
+        if (!is_pairing_connection(handle)) {
+            printf("[BLE] ペアリング待ちではないので、ペアリングを断ります（ペアリングするときはボタンを短く押す）\n");
+            sm_bonding_decline(handle);
+            gap_disconnect(handle);
+            break;
+        }
         // パスキーは毎回BTstackがランダムに作る。シリアルに表示し、USBキーボードとしてPCにも打ち込む
         uint32_t passkey = sm_event_passkey_display_number_get_passkey(packet);
         passkey_waiting = true;
         passkey_value = passkey;
-        passkey_handle = sm_event_passkey_display_number_get_handle(packet);
+        passkey_handle = handle;
         printf("\n****************************************************\n");
         printf("  キーボードで  %06" PRIu32 "  と入力して Enter を押してください\n", passkey);
         printf("****************************************************\n\n");
@@ -625,18 +638,26 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         int i = slot_for_handle(sm_event_pairing_complete_get_handle(packet));
         if (i < 0) break;
         uint8_t status = sm_event_pairing_complete_get_status(packet);
+        if (status == ERROR_CODE_SUCCESS && i != pairing_slot) {
+            // ペアリング待ちでないのにペアリングが完了した（通常は起きない。上のパスキーの段階で断っている）。
+            // この接続で保存された鍵は使わない。同じアドレスの鍵を消して切断し、ペアリングし直すまで自動接続しない
+            printf("[BLE] HHKB #%d：ペアリング待ちではないペアリングだったので、受け付けません。"
+                   "ボタンを短く押してペアリングし直してください\n", i + 1);
+            gap_delete_bonding(slots[i].dev.addr_type, slots[i].dev.addr);
+            slots[i].reenc_failed = true;
+            gap_disconnect(slots[i].con_handle);
+            break;
+        }
         if (status == ERROR_CODE_SUCCESS) {
             printf("[BLE] HHKB #%d：ペアリングできました\n", i + 1);
-            if (i == pairing_slot) {
-                // 前にこの枠に入っていた別のキーボードのペアリング情報を消してから、新しいものを保存する
-                if (slots[i].bonded && bd_addr_cmp(slots[i].dev.addr, pairing_dev.addr) != 0) {
-                    printf("[BLE] HHKB #%d：前のキーボード %s と入れ替えます\n", i + 1,
-                           bd_addr_to_str(slots[i].dev.addr));
-                    gap_delete_bonding(slots[i].dev.addr_type, slots[i].dev.addr);
-                }
-                slots[i].dev = pairing_dev;
-                pairing_slot = -1;
+            // 前にこの枠に入っていた別のキーボードのペアリング情報を消してから、新しいものを保存する
+            if (slots[i].bonded && bd_addr_cmp(slots[i].dev.addr, pairing_dev.addr) != 0) {
+                printf("[BLE] HHKB #%d：前のキーボード %s と入れ替えます\n", i + 1,
+                       bd_addr_to_str(slots[i].dev.addr));
+                gap_delete_bonding(slots[i].dev.addr_type, slots[i].dev.addr);
             }
+            slots[i].dev = pairing_dev;
+            pairing_slot = -1;
             slots[i].reenc_failed = false;
             save_bond(i);
             connect_hid_service(i);
@@ -695,6 +716,9 @@ static void apply_security(void) {
     // 従来方式では16バイト未満の鍵を提案してくる機器もあるので、受け入れる範囲を広げる（BTstackの初期値は16のみ）
     sm_set_encryption_key_size_range(7, 16);
     sm_set_io_capabilities(io_caps[io_cap_index]);
+    // ペアリングはパスキー方式だけを受け付ける（Just Works・数値比較・OOBは断る）。
+    // HHKBはパスキー方式でペアリングする。入出力の能力を調査用に切り替えても、この制限は外さない
+    sm_set_accepted_stk_generation_methods(SM_STK_GENERATION_METHOD_PASSKEY);
     // パスキーは固定にしない（sm_use_fixed_passkey_in_display_role を呼ばない）。BTstackが毎回ランダムに作り、
     // SM_EVENT_PASSKEY_DISPLAY_NUMBER で知らせてくるので、PCに打ち込んで見せる
     uint8_t auth = SM_AUTHREQ_BONDING;
@@ -704,7 +728,7 @@ static void apply_security(void) {
 }
 
 void hog_host_print_security(void) {
-    printf("[BLE] ペアリングの条件：入出力=%s, MITM保護=%s, Secure Connections=%s, パスキー=毎回ランダム（PCに打ち込む）\n",
+    printf("[BLE] ペアリングの条件：入出力=%s, MITM保護=%s, Secure Connections=%s, 方式=パスキーのみ, パスキー=毎回ランダム（PCに打ち込む）\n",
            io_cap_names[io_cap_index], want_mitm ? "要求する" : "要求しない",
            want_sc ? "使う" : "使わない");
 }
