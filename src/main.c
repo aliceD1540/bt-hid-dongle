@@ -313,6 +313,16 @@ int main(void) {
     usb_kbd_init();
     stdio_init_all();
 
+    // 使わないGP17・GP18を、入力（出力オフ）・プルなし・入力バッファオフに固定する。
+    // LEDの部品を直付けしたときに、はんだのブリッジなどで隣のLEDのピンやGNDとショートしても、
+    // 電流が流れないようにするため。PWMのスライスはLEDと共用だが、機能をPWMにしないので外には出ない（#28）
+    const uint unused_pins[] = { PIN_UNUSED_A, PIN_UNUSED_B };
+    for (size_t i = 0; i < count_of(unused_pins); i++) {
+        gpio_init(unused_pins[i]);
+        gpio_disable_pulls(unused_pins[i]);
+        gpio_set_input_enabled(unused_pins[i], false);
+    }
+
     led_init(&leds[0], PIN_LED1);
     led_init(&leds[1], PIN_LED2);
     button_init(&button, PIN_PAIR_BUTTON, LONG_PRESS_MS, true);  // 本体のBOOTSELボタンも同じボタンとして読む
