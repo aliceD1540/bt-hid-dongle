@@ -13,6 +13,7 @@ typedef enum {
     HOG_STATE_IDLE,          // この枠にはペアリング情報がない
     HOG_STATE_SCANNING,      // この枠に入れるキーボードを探している（ペアリング待ち）
     HOG_STATE_WAIT_DEVICE,   // ペアリング済みのキーボードが起きるのを待っている
+    HOG_STATE_NEED_REPAIR,   // キーボード側に鍵がない（再暗号化が断られた）。ペアリングし直すまで待たない
     HOG_STATE_CONNECTING,    // 接続・暗号化・サービスの検出をしている
     HOG_STATE_READY,         // 接続済み。キー入力を受け取れる
 } hog_state_t;

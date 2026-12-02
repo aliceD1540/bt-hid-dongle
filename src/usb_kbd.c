@@ -6,6 +6,8 @@
 #include "pico/time.h"
 #include "tusb.h"
 
+#include "event_log.h"
+
 // 送信待ちのレポート。キーを押してすぐ離したときに、押したレポートが上書きされて消えないようにキューにする
 #define QUEUE_SIZE 32
 
@@ -78,10 +80,12 @@ bool usb_kbd_mounted(void) {
 
 void tud_mount_cb(void) {
     printf("[USB] Mounted by the PC\n");
+    event_log_add(EV_USB_MOUNTED, -1, 0, 0);
 }
 
 void tud_umount_cb(void) {
     printf("[USB] Unmounted by the PC\n");
+    event_log_add(EV_USB_UNMOUNTED, -1, 0, 0);
 }
 
 // PCからのレポートの要求（使わない）

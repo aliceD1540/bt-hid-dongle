@@ -10,6 +10,7 @@ typedef enum {
     LED_PATTERN_ON,
     LED_PATTERN_BLINK_SLOW,  // 0.5秒ごとに点滅：ペアリング待ち
     LED_PATTERN_BLINK_FAST,  // 0.1秒ごとに点滅：接続処理中
+    LED_PATTERN_BLINK_DOUBLE,// 2回ずつ点滅（0.1秒点灯・0.1秒消灯・0.1秒点灯・0.7秒消灯）：ペアリングし直しが必要
 } led_pattern_t;
 
 // 明るさ（PWMで変える）

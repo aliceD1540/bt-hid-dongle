@@ -7,7 +7,7 @@
 // - ボタン：1回押す＝状態の確認、2回押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
 //   外付けのボタン（GP15）と本体のBOOTSELボタンの、どちらでも同じ操作ができる
 // - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
-//   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
+//   2回ずつの点滅＝ペアリングし直しが必要、消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
 //   点灯のまま落ち着いている間は暗くする（状態が変わったときと1回押しのときは、しばらく明るく点ける）
 // - 本体LED：つながっている台数などを点滅で示す（onboard_led.c）。外付けのLEDがなくても状態がわかるように
 // - シリアルからも操作できる（h でヘルプ）
@@ -25,6 +25,7 @@
 
 #include "board_pins.h"
 #include "button.h"
+#include "event_log.h"
 #include "hog_host.h"
 #include "keymap.h"
 #include "led.h"
@@ -135,6 +136,7 @@ static void on_hog_state(int slot, hog_state_t state) {
     case HOG_STATE_READY:       pattern = LED_PATTERN_ON; break;
     case HOG_STATE_SCANNING:    pattern = LED_PATTERN_BLINK_SLOW; break;
     case HOG_STATE_CONNECTING:  pattern = LED_PATTERN_BLINK_FAST; break;
+    case HOG_STATE_NEED_REPAIR: pattern = LED_PATTERN_BLINK_DOUBLE; break;
     case HOG_STATE_WAIT_DEVICE:
     case HOG_STATE_IDLE:
     case HOG_STATE_OFF:
@@ -189,6 +191,7 @@ static void print_help(void) {
     printf("  Button double press / p : start pairing (HHKB: Fn+Q). While pairing: scan again, or type the passkey again\n");
     printf("  Button hold 5 s / e : erase pairing information\n");
     printf("  s : show status\n");
+    printf("  g : show event log (connections, disconnections, encryption results; kept in RAM since boot)\n");
     printf("  d : list nearby HID advertisers for 10 s (no connection)\n");
     printf("  x : US->JIS conversion on/off\n");
     printf("  l : conversion log (how a JIS PC sees it) on/off (now: %s)\n", keymap_log_enabled() ? "on" : "off");
@@ -213,6 +216,7 @@ static void handle_serial_command(int c) {
         hog_host_print_security();
         break;
     case 'd': hog_host_survey(); break;
+    case 'g': event_log_print(); break;
 #if WANT_HCI_DUMP
     case 'w': {
         // Bluetoothチップとのやり取り（HCIのパケット）の表示。周りの機器の広告も出るので量が多い
@@ -283,7 +287,7 @@ static void poll_handler(btstack_timer_source_t *ts) {
         led_update(&leds[i], now);
     }
 
-    // 本体LED：長押し中 → 接続処理中 → ペアリング待ち → 台数の表示 の順に優先して示す
+    // 本体LED：長押し中 → 接続処理中 → ペアリング待ち → ペアリングし直しが必要 → 台数の表示 の順に優先して示す
     onboard_led_status_t ob = {.long_press = long_held};
     bool any_bonded = false;
     bool all_ready = true;
@@ -292,6 +296,7 @@ static void poll_handler(btstack_timer_source_t *ts) {
         if (st == HOG_STATE_READY) ob.connected++;
         if (st == HOG_STATE_CONNECTING) ob.connecting = true;
         if (st == HOG_STATE_SCANNING) ob.scanning = true;
+        if (st == HOG_STATE_NEED_REPAIR) ob.need_repair = true;
         if (st == HOG_STATE_OFF || st == HOG_STATE_IDLE) continue;  // Bluetoothの起動前、または空いている枠
         any_bonded = true;
         if (st != HOG_STATE_READY) all_ready = false;

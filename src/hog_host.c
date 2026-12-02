@@ -18,6 +18,7 @@
 #include "btstack.h"
 #include "btstack_tlv.h"
 #include "dongle.h"  // dongle.gatt から生成される（profile_data）
+#include "event_log.h"
 
 #define PAIRING_SCAN_TIMEOUT_MS    60000  // ペアリング待ちを続ける時間
 #define PAIRING_CONNECT_TIMEOUT_MS 10000  // ペアリングのための接続を待つ時間
@@ -30,7 +31,7 @@ typedef struct {
 typedef struct {
     stored_device_t  dev;          // ペアリング済みのキーボード
     bool             bonded;
-    bool             reenc_failed; // 再暗号化に失敗した（キーボード側でペアリング情報が消えたなど）。ペアリングし直すまで自動接続しない
+    bool             need_repair;  // キーボード側に鍵がない（ペアリング情報が消えたなど）。ペアリングし直すまで自動接続しない
     hci_con_handle_t con_handle;
     uint16_t         hids_cid;
     hog_state_t      state;
@@ -83,6 +84,7 @@ const char *hog_state_name(hog_state_t s) {
     case HOG_STATE_IDLE:        return "not paired";
     case HOG_STATE_SCANNING:    return "waiting for pairing";
     case HOG_STATE_WAIT_DEVICE: return "waiting for paired keyboard";
+    case HOG_STATE_NEED_REPAIR: return "needs pairing again (double-press the button)";
     case HOG_STATE_CONNECTING:  return "connecting";
     case HOG_STATE_READY:       return "connected";
     }
@@ -93,12 +95,15 @@ static void set_state(int i, hog_state_t s) {
     if (slots[i].state == s) return;
     slots[i].state = s;
     printf("[BLE] HHKB #%d: %s\n", i + 1, hog_state_name(s));
+    event_log_add(EV_STATE, i, (uint8_t)s, 0);
     if (state_cb) state_cb(i, s);
 }
 
-// 接続していないときの状態（ペアリング情報があれば「待っている」、なければ「なし」）
+// 接続していないときの状態（ペアリング情報があれば「待っている」（鍵がなくなっていれば「ペアリングし直しが必要」）、
+// なければ「なし」）
 static hog_state_t resting_state(int i) {
-    return slots[i].bonded ? HOG_STATE_WAIT_DEVICE : HOG_STATE_IDLE;
+    if (!slots[i].bonded) return HOG_STATE_IDLE;
+    return slots[i].need_repair ? HOG_STATE_NEED_REPAIR : HOG_STATE_WAIT_DEVICE;
 }
 
 hog_state_t hog_host_get_state(int slot) {
@@ -112,6 +117,7 @@ void hog_host_print_status(void) {
         if (slots[i].bonded) printf(" (%s)", bd_addr_to_str(slots[i].dev.addr));
         printf("\n");
     }
+    printf("[status] uptime %lu s (g: event log)\n", (unsigned long)(btstack_run_loop_get_time_ms() / 1000));
 }
 
 static bool is_connected(int i) {
@@ -178,19 +184,20 @@ static void update_auto_connect(void) {
     // つながっている・待たないキーボードを外してから、待つキーボードを登録する
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         if (!slots[i].bonded) continue;
-        bool wait = !is_connected(i) && !slots[i].reenc_failed;
+        bool wait = !is_connected(i) && !slots[i].need_repair;
         if (!wait) gap_auto_connection_stop(slots[i].dev.addr_type, slots[i].dev.addr);
     }
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         if (!slots[i].bonded) continue;
-        bool wait = !is_connected(i) && !slots[i].reenc_failed;
+        bool wait = !is_connected(i) && !slots[i].need_repair;
         if (wait) gap_auto_connection_start(slots[i].dev.addr_type, slots[i].dev.addr);
     }
 }
 
 // 保険：ペアリング済みなのにつながっていないキーボードがあれば、定期的に自動接続を止めてから登録し直す。
 // 起動直後に2台を同時に待っていたとき、1台がつながったあと、もう1台がつながらないままになったことがあった
-// （原因は未解明。再起動では再現しなかった）。BTstackやチップが接続待ちのまま止まっていても、これで抜け出せる
+// （原因は未解明。再起動では再現しなかった。再暗号化の一時的な失敗で待たなくなっていた（#19）可能性がある）。
+// BTstackやチップが接続待ちのまま止まっていても、これで抜け出せる
 #define AUTO_CONNECT_REARM_MS 30000
 static btstack_timer_source_t rearm_timer;
 
@@ -199,12 +206,13 @@ static void on_rearm_timer(btstack_timer_source_t *ts) {
     bool busy = !started || scanning || direct_pending || surveying || pairing_slot >= 0;
     for (int i = 0; i < HOG_MAX_KEYBOARDS && !busy; i++) {
         if (slots[i].state == HOG_STATE_CONNECTING) busy = true;  // 接続処理中なら邪魔しない
-        if (slots[i].bonded && !is_connected(i) && !slots[i].reenc_failed) need = true;
+        if (slots[i].bonded && !is_connected(i) && !slots[i].need_repair) need = true;
     }
     if (need && !busy) {
 #if WANT_HCI_DUMP
         printf("[BLE] A keyboard is not connected; re-arming auto connection\n");
 #endif
+        event_log_add(EV_REARM, -1, 0, 0);
         gap_auto_connection_stop_all();
         update_auto_connect();
     }
@@ -422,10 +430,12 @@ static void handle_hids_event(uint8_t packet_type, uint16_t channel, uint8_t *pa
         uint8_t status = gattservice_subevent_hid_service_connected_get_status(packet);
         if (status != ERROR_CODE_SUCCESS) {
             printf("[BLE] HHKB #%d: HID service connection failed (status 0x%02X)\n", i + 1, status);
+            event_log_add(EV_HID_FAILED, i, status, 0);
             gap_disconnect(slots[i].con_handle);
             break;
         }
         printf("[BLE] HHKB #%d: HID service connected. Ready for key input\n", i + 1);
+        event_log_add(EV_HID_READY, i, 0, 0);
         set_state(i, HOG_STATE_READY);
         break;
     }
@@ -453,6 +463,7 @@ static void connect_hid_service(int i) {
                                        &slots[i].hids_cid);
     if (status != ERROR_CODE_SUCCESS) {
         printf("[BLE] HHKB #%d: Could not start HID service connection (status 0x%02X)\n", i + 1, status);
+        event_log_add(EV_HID_FAILED, i, status, 0);
         gap_disconnect(slots[i].con_handle);
     }
 }
@@ -467,6 +478,7 @@ static void handle_connection_complete(const uint8_t *packet) {
     if (status != ERROR_CODE_SUCCESS) {
         // 接続要求を取り消したときなど
         if (was_direct) direct_pending = false;
+        event_log_add(EV_CONNECT_FAILED, was_direct ? pairing_slot : -1, status, 0);
         return;
     }
     hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
@@ -482,6 +494,7 @@ static void handle_connection_complete(const uint8_t *packet) {
     }
     if (i < 0) {
         printf("[BLE] Unknown device %s connected; disconnecting\n", bd_addr_to_str(addr));
+        event_log_add(EV_UNKNOWN_DEVICE, -1, addr[4], addr[5]);
         gap_disconnect(handle);
         update_auto_connect();
         return;
@@ -490,6 +503,7 @@ static void handle_connection_complete(const uint8_t *packet) {
     slots[i].con_handle = handle;
     slots[i].hids_cid = 0;
     printf("[BLE] HHKB #%d: Connected (%s). Encrypting\n", i + 1, bd_addr_to_str(addr));
+    event_log_add(EV_CONNECTED, i, addr[4], addr[5]);
     set_state(i, HOG_STATE_CONNECTING);
     sm_request_pairing(handle);  // ペアリング済みなら再暗号化、まだなら新しくペアリング
     update_auto_connect();       // ほかのキーボードの自動接続を登録し直す
@@ -499,8 +513,9 @@ static void handle_disconnection(const uint8_t *packet) {
     hci_con_handle_t handle = hci_event_disconnection_complete_get_connection_handle(packet);
     int i = slot_for_handle(handle);
     if (i < 0) return;
-    printf("[BLE] HHKB #%d: Disconnected (reason 0x%02X)\n", i + 1,
-           hci_event_disconnection_complete_get_reason(packet));
+    uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
+    printf("[BLE] HHKB #%d: Disconnected (reason 0x%02X)\n", i + 1, reason);
+    event_log_add(EV_DISCONNECTED, i, reason, 0);
     if (passkey_waiting && passkey_handle == handle) passkey_waiting = false;
     slots[i].con_handle = HCI_CON_HANDLE_INVALID;
     slots[i].hids_cid = 0;
@@ -525,6 +540,7 @@ static void handle_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pac
         bd_addr_t local;
         gap_local_bd_addr(local);
         printf("[BLE] Bluetooth started (dongle address %s)\n", bd_addr_to_str(local));
+        event_log_add(EV_BT_STARTED, -1, 0, 0);
         started = true;
         load_bonds();
         btstack_run_loop_set_timer(&rearm_timer, AUTO_CONNECT_REARM_MS);
@@ -582,6 +598,16 @@ static const char *pairing_failed_reason_name(uint8_t reason) {
     case 0x0C: return "Numeric Comparison Failed";
     default:   return "other";
     }
+}
+
+// 再暗号化の失敗が、キーボード側に鍵がない（ペアリング情報が消えた・ほかの機器とペアリングし直して上書きされた）
+// ことによるものか。BTstackは次の値で知らせてくる
+//   ERROR_CODE_PIN_OR_KEY_MISSING：暗号化の開始をキーボードに断られた、
+//                                  またはキーボードが再暗号化ではなく新しいペアリングを求めてきた
+//   ERROR_CODE_AUTHENTICATION_FAILURE：キーボードから Pairing Failed が届いた
+// これ以外（接続の時間切れ、途中での切断、MIC Failure など）は一時的な失敗として扱い、自動接続を続ける
+static bool is_key_missing(uint8_t status) {
+    return status == ERROR_CODE_PIN_OR_KEY_MISSING || status == ERROR_CODE_AUTHENTICATION_FAILURE;
 }
 
 // ペアリング待ち（ボタンの2回押しなど）で、いま接続しているキーボードとの接続か
@@ -643,13 +669,15 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             // この接続で保存された鍵は使わない。同じアドレスの鍵を消して切断し、ペアリングし直すまで自動接続しない
             printf("[BLE] HHKB #%d: Rejected pairing made outside pairing mode. "
                    "Double-press the button to pair again\n", i + 1);
+            event_log_add(EV_PAIRING_REJECTED, i, 0, 0);
             gap_delete_bonding(slots[i].dev.addr_type, slots[i].dev.addr);
-            slots[i].reenc_failed = true;
+            slots[i].need_repair = true;
             gap_disconnect(slots[i].con_handle);
             break;
         }
         if (status == ERROR_CODE_SUCCESS) {
             printf("[BLE] HHKB #%d: Paired\n", i + 1);
+            event_log_add(EV_PAIRING_OK, i, 0, 0);
             // 前にこの枠に入っていた別のキーボードのペアリング情報を消してから、新しいものを保存する
             if (slots[i].bonded && bd_addr_cmp(slots[i].dev.addr, pairing_dev.addr) != 0) {
                 printf("[BLE] HHKB #%d: Replacing previous keyboard %s\n", i + 1,
@@ -658,12 +686,13 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             }
             slots[i].dev = pairing_dev;
             pairing_slot = -1;
-            slots[i].reenc_failed = false;
+            slots[i].need_repair = false;
             save_bond(i);
             connect_hid_service(i);
             update_auto_connect();
         } else {
             uint8_t reason = sm_event_pairing_complete_get_reason(packet);
+            event_log_add(EV_PAIRING_FAILED, i, status, reason);
             printf("[BLE] HHKB #%d: Pairing failed (status 0x%02X, reason 0x%02X: %s)\n", i + 1, status,
                    reason, pairing_failed_reason_name(reason));
 #if WANT_HCI_DUMP
@@ -680,13 +709,23 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         uint8_t status = sm_event_reencryption_complete_get_status(packet);
         if (status == ERROR_CODE_SUCCESS) {
             printf("[BLE] HHKB #%d: Re-encrypted\n", i + 1);
+            event_log_add(EV_REENC_OK, i, 0, 0);
             connect_hid_service(i);
-        } else {
-            // キーボード側でペアリング情報が消えている場合など。ペアリングし直すまで自動接続しない
-            printf("[BLE] HHKB #%d: Re-encryption failed (status 0x%02X). Double-press the button to pair again\n",
-                   i + 1, status);
-            slots[i].reenc_failed = true;
+        } else if (is_key_missing(status)) {
+            // キーボード側でペアリング情報が消えている。ペアリングし直すまで自動接続しない
+            // （つないでも毎回失敗するだけなので）
+            printf("[BLE] HHKB #%d: Re-encryption failed (status 0x%02X): the keyboard has no key. "
+                   "Double-press the button to pair again\n", i + 1, status);
+            event_log_add(EV_REENC_NEED_PAIR, i, status, 0);
+            slots[i].need_repair = true;
             gap_disconnect(slots[i].con_handle);
+        } else {
+            // 暗号化の途中で接続が切れた・時間切れなど、一時的な失敗。自動接続を続ける（切断のイベントで登録し直す）。
+            // HHKBの接続先を切り替えたときに起きることがある。以前はここでも待つのをやめていたため、
+            // ドングルを挿し直すまで再接続しなかった（#19）
+            printf("[BLE] HHKB #%d: Re-encryption failed (status 0x%02X). Will reconnect\n", i + 1, status);
+            event_log_add(EV_REENC_RETRY, i, status, 0);
+            if (is_connected(i)) gap_disconnect(slots[i].con_handle);
         }
         break;
     }
@@ -804,10 +843,13 @@ void hog_host_start_pairing(void) {
         }
         return;
     }
-    // 入れる枠：空いている枠 → つながっていない枠
+    // 入れる枠：空いている枠 → ペアリングし直しが必要な枠 → つながっていない枠
     int target = -1;
     for (int i = 0; i < HOG_MAX_KEYBOARDS && target < 0; i++) {
         if (!slots[i].bonded) target = i;
+    }
+    for (int i = 0; i < HOG_MAX_KEYBOARDS && target < 0; i++) {
+        if (slots[i].need_repair && !is_connected(i)) target = i;
     }
     for (int i = 0; i < HOG_MAX_KEYBOARDS && target < 0; i++) {
         if (!is_connected(i)) target = i;
@@ -817,6 +859,7 @@ void hog_host_start_pairing(void) {
         return;
     }
     pairing_slot = target;
+    event_log_add(EV_PAIRING_START, target, 0, 0);
     start_scan();
 }
 
@@ -865,7 +908,7 @@ void hog_host_erase_bondings(void) {
 
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         forget_bond(i);
-        slots[i].reenc_failed = false;
+        slots[i].need_repair = false;
         if (is_connected(i)) {
             gap_disconnect(slots[i].con_handle);  // 切断のイベントで状態を「ペアリング情報なし」にする
         } else {
@@ -883,4 +926,5 @@ void hog_host_erase_bondings(void) {
         count++;
     }
     printf("[BLE] Erased all pairing information (%d entries in the device DB)\n", count);
+    event_log_add(EV_ERASED, -1, 0, 0);
 }
