@@ -19,11 +19,11 @@ typedef enum {
     EV_CONNECT_FAILED,  // 接続に失敗した（a = status）
     EV_UNKNOWN_DEVICE,  // 知らない機器がつながったので切断した（a, b = アドレスの下2バイト）
     EV_DISCONNECTED,    // 切断された（a = 理由）
-    EV_REENC_OK,        // 再暗号化できた
+    EV_REENC_OK,        // 再暗号化できた（a = 暗号鍵の長さ（バイト））
     EV_REENC_RETRY,     // 再暗号化に失敗した。一時的な失敗なので、自動接続を続ける（a = status）
     EV_REENC_NEED_PAIR, // 再暗号化に失敗した。キーボード側に鍵がないので、ペアリングし直すまで待たない（a = status）
     EV_PAIRING_START,   // ペアリング待ちを始めた
-    EV_PAIRING_OK,      // ペアリングできた
+    EV_PAIRING_OK,      // ペアリングできた（a = 暗号鍵の長さ（バイト））
     EV_PAIRING_FAILED,  // ペアリングに失敗した（a = status, b = reason）
     EV_PAIRING_REJECTED,// ペアリング待ちでないペアリングを断った
     EV_HID_READY,       // HIDサービスに接続した

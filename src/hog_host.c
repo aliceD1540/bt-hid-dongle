@@ -115,6 +115,11 @@ void hog_host_print_status(void) {
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         printf("[status] HHKB #%d: %s", i + 1, hog_state_name(slots[i].state));
         if (slots[i].bonded) printf(" (%s)", bd_addr_to_str(slots[i].dev.addr));
+        // 暗号鍵の長さ（バイト）。暗号化していなければ出さない（#6）
+        if (slots[i].con_handle != HCI_CON_HANDLE_INVALID) {
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            if (key_size) printf(" key %u bytes", key_size);
+        }
         printf("\n");
     }
     printf("[status] uptime %lu s (g: event log)\n", (unsigned long)(btstack_run_loop_get_time_ms() / 1000));
@@ -676,8 +681,10 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             break;
         }
         if (status == ERROR_CODE_SUCCESS) {
-            printf("[BLE] HHKB #%d: Paired\n", i + 1);
-            event_log_add(EV_PAIRING_OK, i, 0, 0);
+            // 暗号鍵の長さ（バイト）。ペアリングのときに、双方が提案した最大値の小さい方に決まる（#6）
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            printf("[BLE] HHKB #%d: Paired (key size %u bytes)\n", i + 1, key_size);
+            event_log_add(EV_PAIRING_OK, i, key_size, 0);
             // 前にこの枠に入っていた別のキーボードのペアリング情報を消してから、新しいものを保存する
             if (slots[i].bonded && bd_addr_cmp(slots[i].dev.addr, pairing_dev.addr) != 0) {
                 printf("[BLE] HHKB #%d: Replacing previous keyboard %s\n", i + 1,
@@ -708,8 +715,10 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         if (i < 0) break;
         uint8_t status = sm_event_reencryption_complete_get_status(packet);
         if (status == ERROR_CODE_SUCCESS) {
-            printf("[BLE] HHKB #%d: Re-encrypted\n", i + 1);
-            event_log_add(EV_REENC_OK, i, 0, 0);
+            // 再暗号化では、ペアリングのときに決まった長さの鍵を使う（#6）
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            printf("[BLE] HHKB #%d: Re-encrypted (key size %u bytes)\n", i + 1, key_size);
+            event_log_add(EV_REENC_OK, i, key_size, 0);
             connect_hid_service(i);
         } else if (is_key_missing(status)) {
             // キーボード側でペアリング情報が消えている。ペアリングし直すまで自動接続しない
@@ -754,8 +763,10 @@ static void apply_security(void) {
     // BTstackは ENABLE_LE_SECURE_CONNECTIONS があると、初期設定で「Secure Connectionsだけを許す」モードになる。
     // HHKB（BT 4.2）は従来方式（LE Legacy Pairing）なので、このモードを切る
     sm_set_secure_connections_only_mode(false);
-    // 従来方式では16バイト未満の鍵を提案してくる機器もあるので、受け入れる範囲を広げる（BTstackの初期値は16のみ）
-    sm_set_encryption_key_size_range(7, 16);
+    // 暗号鍵は16バイトだけを受け入れる（BTstackの初期値と同じ）。HHKBは16バイトを使う（2台とも確認済み。#6）。
+    // 16バイト未満の鍵しか使えないキーボードは、ペアリングが reason 0x06（Encryption Key Size）で失敗する。
+    // そうしたキーボードを使うときは、最小を下げる（例：(7, 16)。短い鍵ほど解読されやすくなる）
+    sm_set_encryption_key_size_range(16, 16);
     sm_set_io_capabilities(io_caps[io_cap_index]);
     // ペアリングはパスキー方式だけを受け付ける（Just Works・数値比較・OOBは断る）。
     // HHKBはパスキー方式でペアリングする。入出力の能力を調査用に切り替えても、この制限は外さない
