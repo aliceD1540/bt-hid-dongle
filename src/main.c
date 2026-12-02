@@ -7,7 +7,7 @@
 // - ボタン：1回押す＝状態の確認、2回押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
 //   外付けのボタン（GP15）と本体のBOOTSELボタンの、どちらでも同じ操作ができる
 // - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
-//   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
+//   2回ずつの点滅＝ペアリングし直しが必要、消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
 //   点灯のまま落ち着いている間は暗くする（状態が変わったときと1回押しのときは、しばらく明るく点ける）
 // - 本体LED：つながっている台数などを点滅で示す（onboard_led.c）。外付けのLEDがなくても状態がわかるように
 // - シリアルからも操作できる（h でヘルプ）
@@ -25,6 +25,7 @@
 
 #include "board_pins.h"
 #include "button.h"
+#include "event_log.h"
 #include "hog_host.h"
 #include "keymap.h"
 #include "led.h"
@@ -48,7 +49,7 @@ static const char *key_name(uint8_t k) {
     static const char *const names_04_38[] = {
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
         "t", "u", "v", "w", "x", "y", "z", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Enter",
-        "Esc", "BS", "Tab", "Space", "-", "=", "[", "]", "\\", "#(非US)", ";", "'", "`", ",", ".", "/",
+        "Esc", "BS", "Tab", "Space", "-", "=", "[", "]", "\\", "#(non-US)", ";", "'", "`", ",", ".", "/",
     };
     if (k >= 0x04 && k <= 0x38) return names_04_38[k - 0x04];
     if (k >= 0x3A && k <= 0x45) {
@@ -63,10 +64,10 @@ static const char *key_name(uint8_t k) {
     case 0x4C: return "Delete";
     case 0x4D: return "End";
     case 0x4E: return "PageDown";
-    case 0x4F: return "→";
-    case 0x50: return "←";
-    case 0x51: return "↓";
-    case 0x52: return "↑";
+    case 0x4F: return "Right";
+    case 0x50: return "Left";
+    case 0x51: return "Down";
+    case 0x52: return "Up";
     default:
         snprintf(buf, sizeof(buf), "0x%02X", k);
         return buf;
@@ -78,11 +79,11 @@ static bool verbose = false;  // 受け取ったレポートと、PCへ送るレ
 static void print_report(const char *tag, uint8_t modifiers, const uint8_t keys[6]) {
     static const char *const mod_names[8] = {"LCtrl", "LShift", "LAlt", "LGUI",
                                              "RCtrl", "RShift", "RAlt", "RGUI"};
-    printf("%s 修飾=%02X", tag, modifiers);
+    printf("%s mod=%02X", tag, modifiers);
     for (int i = 0; i < 8; i++) {
         if (modifiers & (1u << i)) printf(" %s", mod_names[i]);
     }
-    printf(" ／ キー:");
+    printf(" / keys:");
     bool any = false;
     for (int i = 0; i < 6; i++) {
         if (keys[i]) {
@@ -90,14 +91,14 @@ static void print_report(const char *tag, uint8_t modifiers, const uint8_t keys[
             any = true;
         }
     }
-    if (!any) printf(" (なし)");
+    if (!any) printf(" (none)");
     printf("\n");
 }
 
 static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
     if (verbose) {
         char tag[24];
-        snprintf(tag, sizeof(tag), "[キー #%d]", slot + 1);
+        snprintf(tag, sizeof(tag), "[key #%d]", slot + 1);
         print_report(tag, r->modifiers, r->keys);
     }
     kb_reports[slot] = *r;
@@ -118,13 +119,13 @@ static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
             if (!dup && n_keys < 6) in.keys[n_keys++] = key;
         }
     }
-    if (verbose && HOG_MAX_KEYBOARDS > 1) print_report("[合成]", in.modifiers, in.keys);
+    if (verbose && HOG_MAX_KEYBOARDS > 1) print_report("[merged]", in.modifiers, in.keys);
 
     // US→JIS変換をしてからPCへ送る
     hid_kbd_report_t out[KEYMAP_MAX_OUT];
     int n = keymap_process(&in, out);
     for (int i = 0; i < n; i++) {
-        if (verbose) print_report("[送信]", out[i].modifiers, out[i].keys);
+        if (verbose) print_report("[send]", out[i].modifiers, out[i].keys);
         usb_kbd_send(out[i].modifiers, out[i].keys);
     }
 }
@@ -135,6 +136,7 @@ static void on_hog_state(int slot, hog_state_t state) {
     case HOG_STATE_READY:       pattern = LED_PATTERN_ON; break;
     case HOG_STATE_SCANNING:    pattern = LED_PATTERN_BLINK_SLOW; break;
     case HOG_STATE_CONNECTING:  pattern = LED_PATTERN_BLINK_FAST; break;
+    case HOG_STATE_NEED_REPAIR: pattern = LED_PATTERN_BLINK_DOUBLE; break;
     case HOG_STATE_WAIT_DEVICE:
     case HOG_STATE_IDLE:
     case HOG_STATE_OFF:
@@ -164,10 +166,10 @@ static void on_passkey(uint32_t passkey) {
     // 6桁＋スペースの「押す・離す」で14個。前の打ち込みが終わっていないなど、キューに空きが足りなければ打たない
     // （あふれると最後のレポートが上書きされ、数字が抜ける）
     if (usb_kbd_free_slots() < 14) {
-        printf("[ペアリング] まだ前の打ち込みの途中なので、パスキー %s は打ち込みません\n", digits);
+        printf("[pairing] Still typing the previous passkey; not typing %s\n", digits);
         return;
     }
-    printf("[ペアリング] パスキー %s をPCに打ち込みます\n", digits);
+    printf("[pairing] Typing passkey %s to the PC\n", digits);
     for (int i = 0; digits[i]; i++) {
         uint8_t keys[6] = {digit_keys[digits[i] - '0']};
         usb_kbd_send_after(0, keys, PASSKEY_TYPE_GAP_MS);
@@ -183,24 +185,25 @@ static void on_passkey(uint32_t passkey) {
 // ---- 操作 ----
 
 static void print_help(void) {
-    printf("\n--- 操作 ---\n");
-    printf("  ボタン（外付けのボタンでも、本体のBOOTSELボタンでもよい）\n");
-    printf("  ボタン1回押し : 状態の確認（本体LEDで台数を表示し直し、シリアルに状態を表示する。PCには何も打ち込まない）\n");
-    printf("  ボタン2回押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）。ペアリング中なら探し直し、パスキー待ちの間なら、パスキーをもう一度打ち込む\n");
-    printf("  ボタン5秒長押し / e : ペアリング情報の消去\n");
-    printf("  s : いまの状態を表示\n");
-    printf("  d : 周りでHIDの広告を出している機器を10秒間一覧表示（調査用。接続はしない）\n");
-    printf("  x : US→JIS変換のオン・オフ\n");
-    printf("  l : 変換のログ（JIS配列のPCでの見え方）のオン・オフ（いま：%s）\n", keymap_log_enabled() ? "オン" : "オフ");
-    printf("  v : 受け取った／送ったレポートをすべて表示するかのオン・オフ\n");
+    printf("\n--- Commands ---\n");
+    printf("  Button = external button or the BOOTSEL button on the board\n");
+    printf("  Button single press : show status (LEDs and serial; nothing is typed to the PC)\n");
+    printf("  Button double press / p : start pairing (HHKB: Fn+Q). While pairing: scan again, or type the passkey again\n");
+    printf("  Button hold 5 s / e : erase pairing information\n");
+    printf("  s : show status\n");
+    printf("  g : show event log (connections, disconnections, encryption results; kept in RAM since boot)\n");
+    printf("  d : list nearby HID advertisers for 10 s (no connection)\n");
+    printf("  x : US->JIS conversion on/off\n");
+    printf("  l : conversion log (how a JIS PC sees it) on/off (now: %s)\n", keymap_log_enabled() ? "on" : "off");
+    printf("  v : show all received/sent reports on/off\n");
 #if WANT_HCI_DUMP
-    printf("  --- 調査用（BT_DEBUG_LOG=ON のビルドだけ）---\n");
-    printf("  i : ペアリング時に名乗る入出力の能力を切り替える\n");
-    printf("  m : MITM保護の要求を切り替える\n");
-    printf("  c : Secure Connectionsの使用を切り替える\n");
-    printf("  w : Bluetoothチップとのやり取り（HCIのパケット）の表示のオン・オフ\n");
+    printf("  --- debug build only (BT_DEBUG_LOG=ON) ---\n");
+    printf("  i : cycle IO capability for pairing\n");
+    printf("  m : toggle MITM protection requirement\n");
+    printf("  c : toggle Secure Connections\n");
+    printf("  w : HCI packet log on/off\n");
 #endif
-    printf("  h : この表示\n\n");
+    printf("  h : this help\n\n");
     hog_host_print_security();
 }
 
@@ -213,28 +216,29 @@ static void handle_serial_command(int c) {
         hog_host_print_security();
         break;
     case 'd': hog_host_survey(); break;
+    case 'g': event_log_print(); break;
 #if WANT_HCI_DUMP
     case 'w': {
         // Bluetoothチップとのやり取り（HCIのパケット）の表示。周りの機器の広告も出るので量が多い
         static bool packet_log = false;
         packet_log = !packet_log;
         hci_dump_enable_packet_log(packet_log);
-        printf("[ログ] HCIのパケットの表示：%s\n", packet_log ? "オン" : "オフ");
+        printf("[log] HCI packet log: %s\n", packet_log ? "on" : "off");
         break;
     }
 #endif
     case 'x':
         keymap_set_enabled(!keymap_enabled());
-        printf("[変換] US→JIS変換：%s\n", keymap_enabled() ? "オン" : "オフ（そのまま送る）");
+        printf("[keymap] US->JIS conversion: %s\n", keymap_enabled() ? "on" : "off (pass through)");
         break;
     case 'l':
         keymap_set_log(!keymap_log_enabled());
-        printf("[変換] 変換のログ：%s\n", keymap_log_enabled() ? "オン" : "オフ");
+        printf("[keymap] conversion log: %s\n", keymap_log_enabled() ? "on" : "off");
         break;
     case 'v':
         verbose = !verbose;
         hog_host_set_report_log(verbose);
-        printf("[ログ] すべてのレポートの表示：%s\n", verbose ? "オン" : "オフ");
+        printf("[log] all reports: %s\n", verbose ? "on" : "off");
         break;
 #if WANT_HCI_DUMP
     // ペアリングの条件の切り替えは、調査用のビルドだけで使える
@@ -245,7 +249,7 @@ static void handle_serial_command(int c) {
 #endif
     case 'h': case '?': print_help(); break;
     case '\r': case '\n': break;
-    default: printf("不明なコマンド '%c'（h でヘルプ）\n", c); break;
+    default: printf("Unknown command '%c' (h for help)\n", c); break;
     }
 }
 
@@ -258,17 +262,17 @@ static void poll_handler(btstack_timer_source_t *ts) {
     switch (button_poll(&button, now)) {
     case BUTTON_EVENT_SINGLE:
         // 状態の確認。押したときにフォーカスのある窓に文字が入らないよう、PCには何も打ち込まない
-        printf("[ボタン] 1回押し → 状態の確認\n");
+        printf("[button] single press -> status\n");
         hog_host_print_status();
         for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) led_wake(&leds[i], now);  // しばらく明るく点ける
         onboard_led_wake(now);  // 本体LEDの台数の表示を再開する
         break;
     case BUTTON_EVENT_DOUBLE:
-        printf("[ボタン] 2回押し → ペアリング開始\n");
+        printf("[button] double press -> start pairing\n");
         hog_host_start_pairing();
         break;
     case BUTTON_EVENT_LONG:
-        printf("[ボタン] 長押し → ペアリング情報を消去\n");
+        printf("[button] long press -> erase pairing information\n");
         hog_host_erase_bondings();
         break;
     default:
@@ -283,7 +287,7 @@ static void poll_handler(btstack_timer_source_t *ts) {
         led_update(&leds[i], now);
     }
 
-    // 本体LED：長押し中 → 接続処理中 → ペアリング待ち → 台数の表示 の順に優先して示す
+    // 本体LED：長押し中 → 接続処理中 → ペアリング待ち → ペアリングし直しが必要 → 台数の表示 の順に優先して示す
     onboard_led_status_t ob = {.long_press = long_held};
     bool any_bonded = false;
     bool all_ready = true;
@@ -292,6 +296,7 @@ static void poll_handler(btstack_timer_source_t *ts) {
         if (st == HOG_STATE_READY) ob.connected++;
         if (st == HOG_STATE_CONNECTING) ob.connecting = true;
         if (st == HOG_STATE_SCANNING) ob.scanning = true;
+        if (st == HOG_STATE_NEED_REPAIR) ob.need_repair = true;
         if (st == HOG_STATE_OFF || st == HOG_STATE_IDLE) continue;  // Bluetoothの起動前、または空いている枠
         any_bonded = true;
         if (st != HOG_STATE_READY) all_ready = false;
@@ -322,9 +327,9 @@ int main(void) {
         usb_kbd_task();
         sleep_ms(1);
     }
-    printf("\n==== bt_hid_dongle 手順2：HHKBの入力をそのままUSBキーボードとしてPCへ流す ====\n");
+    printf("\n==== bt_hid_dongle: US-JIS Keyboard Adapter ====\n");
     if (!cyw43_ok) {
-        printf("[エラー] CYW43の初期化に失敗しました\n");
+        printf("[error] CYW43 initialization failed\n");
         while (true) {
             usb_kbd_task();
             sleep_ms(1);

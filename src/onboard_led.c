@@ -14,6 +14,7 @@ typedef enum {
     MODE_NONE,        // まだ何も表示していない（起動直後）
     MODE_COUNT,       // 台数の表示（時間切れのあとは消灯）
     MODE_SCANNING,    // ペアリング待ち
+    MODE_NEED_REPAIR, // ペアリングし直しが必要なキーボードがある
     MODE_CONNECTING,  // 接続処理中・パスキーの入力待ち
     MODE_LONG_PRESS,  // ボタンの長押し中
 } ob_mode_t;
@@ -32,6 +33,7 @@ static const uint16_t seq_count2[] = {COUNT_LONG_ON_MS, COUNT_GAP_MS,
                                       COUNT_SHORT_ON_MS, COUNT_END_OFF_MS};
 static const uint16_t seq_scanning[]   = {500, 500};
 static const uint16_t seq_connecting[] = {100, 100};
+static const uint16_t seq_need_repair[] = {100, 100, 100, 700};
 static const uint16_t seq_long_press[] = {50, 50};  // 接続処理中の点滅と2倍の差をつける
 
 #define SEQ(a) (a), (int)(sizeof(a) / sizeof((a)[0]))
@@ -74,6 +76,7 @@ void onboard_led_update(const onboard_led_status_t *st, uint32_t now_ms) {
     ob_mode_t m = st->long_press ? MODE_LONG_PRESS
              : st->connecting ? MODE_CONNECTING
              : st->scanning   ? MODE_SCANNING
+             : st->need_repair ? MODE_NEED_REPAIR
              :                  MODE_COUNT;
 
     if (m != mode) {
@@ -82,6 +85,7 @@ void onboard_led_update(const onboard_led_status_t *st, uint32_t now_ms) {
         case MODE_LONG_PRESS: led_seq_play(&seq, SEQ(seq_long_press), now_ms); break;
         case MODE_CONNECTING: led_seq_play(&seq, SEQ(seq_connecting), now_ms); break;
         case MODE_SCANNING:   led_seq_play(&seq, SEQ(seq_scanning), now_ms); break;
+        case MODE_NEED_REPAIR: led_seq_play(&seq, SEQ(seq_need_repair), now_ms); break;
         default:
             // ほかの表示から戻ったときは、台数の表示を頭から始める（3分も数え直す）
             start_count(st->connected, now_ms);
