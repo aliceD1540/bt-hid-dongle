@@ -33,6 +33,7 @@ add_executable(bt_hid_dongle
     src/led.c
     src/onboard_led.c
     src/hog_host.c
+    src/event_log.c
     src/keymap.c
     src/usb_kbd.c
     src/usb_descriptors.c

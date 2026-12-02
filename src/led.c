@@ -45,6 +45,11 @@ void led_update(led_t *led, uint32_t now_ms) {
     case LED_PATTERN_ON:         level = steady_level(led, now_ms); break;
     case LED_PATTERN_BLINK_SLOW: level = (now_ms / 500) % 2 == 0 ? LED_LEVEL_MAX : 0; break;
     case LED_PATTERN_BLINK_FAST: level = (now_ms / 100) % 2 == 0 ? LED_LEVEL_MAX : 0; break;
+    case LED_PATTERN_BLINK_DOUBLE: {
+        uint32_t t = now_ms % 1000;  // 0〜99と200〜299のとき点灯
+        level = (t < 100 || (t >= 200 && t < 300)) ? LED_LEVEL_MAX : 0;
+        break;
+    }
     case LED_PATTERN_OFF:
     default:                     level = 0; break;
     }

@@ -6,6 +6,8 @@
 #include "pico/time.h"
 #include "tusb.h"
 
+#include "event_log.h"
+
 // 送信待ちのレポート。キーを押してすぐ離したときに、押したレポートが上書きされて消えないようにキューにする
 #define QUEUE_SIZE 32
 
@@ -42,7 +44,7 @@ void usb_kbd_send_after(uint8_t modifiers, const uint8_t keys[6], uint16_t gap_m
         // あふれたら最後に積んだものを最新の状態で上書きする（押されているキーの最終状態は正しく伝わる）
         next = q_tail;
         q_tail = (uint8_t)((q_tail + QUEUE_SIZE - 1) % QUEUE_SIZE);
-        printf("[USB] 送信待ちがあふれました\n");
+        printf("[USB] Send queue overflow\n");
     }
     queue[q_tail].modifiers = modifiers;
     memcpy(queue[q_tail].keys, keys, 6);
@@ -77,11 +79,13 @@ bool usb_kbd_mounted(void) {
 // ---- TinyUSBのコールバック ----
 
 void tud_mount_cb(void) {
-    printf("[USB] PCに認識されました\n");
+    printf("[USB] Mounted by the PC\n");
+    event_log_add(EV_USB_MOUNTED, -1, 0, 0);
 }
 
 void tud_umount_cb(void) {
-    printf("[USB] PCから切り離されました\n");
+    printf("[USB] Unmounted by the PC\n");
+    event_log_add(EV_USB_UNMOUNTED, -1, 0, 0);
 }
 
 // PCからのレポートの要求（使わない）
@@ -101,7 +105,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     (void)instance;
     (void)report_id;
     if (report_type == HID_REPORT_TYPE_OUTPUT && bufsize >= 1) {
-        printf("[USB] PCからLEDの状態：%02X（NumLock=%d CapsLock=%d）\n", buffer[0],
+        printf("[USB] LED state from the PC: %02X (NumLock=%d CapsLock=%d)\n", buffer[0],
                (buffer[0] & KEYBOARD_LED_NUMLOCK) ? 1 : 0, (buffer[0] & KEYBOARD_LED_CAPSLOCK) ? 1 : 0);
     }
 }
