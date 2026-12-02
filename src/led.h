@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stddef.h>
+
 #include "pico/types.h"
 
 // LEDの点灯パターン（接続状態の表示用）
@@ -33,3 +35,28 @@ void led_set_pattern(led_t *led, led_pattern_t pattern);
 void led_wake(led_t *led, uint32_t now_ms);
 // 定期的に呼んでGPIO（PWM）に反映する
 void led_update(led_t *led, uint32_t now_ms);
+
+// ---- 点灯と消灯の長さを並べた列を、順に繰り返し再生する（本体LEDの表示用） ----
+//
+// steps は「点灯の長さ, 消灯の長さ, 点灯の長さ, 消灯の長さ, …」（ミリ秒。必ず点灯から始め、偶数個にする）。
+// 例：{600, 300, 120, 1500} ＝ 600ms点灯 → 300ms消灯 → 120ms点灯 → 1500ms消灯 → 最初に戻る
+// steps を NULL（n = 0）にすると消灯したままになる
+typedef struct {
+    const uint16_t *steps;
+    int             n;
+    int             idx;            // いま再生している区間
+    uint32_t        step_start_ms;  // いまの区間が始まった時刻
+    uint32_t        cycles;         // いまの列を最後まで再生した回数
+    bool            next_pending;   // 周期の終わりで next_steps に切り替える
+    const uint16_t *next_steps;
+    int             next_n;
+} led_seq_t;
+
+void led_seq_init(led_seq_t *s);
+// すぐに、列の頭から再生し直す
+void led_seq_play(led_seq_t *s, const uint16_t *steps, int n, uint32_t now_ms);
+// いまの周期が終わってから切り替える（周期の途中で表示が変わらないように）。
+// 何も再生していなければ、すぐに切り替える
+void led_seq_play_next_cycle(led_seq_t *s, const uint16_t *steps, int n, uint32_t now_ms);
+// 定期的に呼ぶ。いま点灯しているべきならtrue
+bool led_seq_update(led_seq_t *s, uint32_t now_ms);

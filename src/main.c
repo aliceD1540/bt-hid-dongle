@@ -5,11 +5,11 @@
 // - USBは「キーボード（HID）＋シリアル（CDC、ログ用）＋書き込み用のリセット口」
 // - 起動するとBluetoothを起動し、ペアリング済みのキーボードがあれば接続を待つ。なければペアリング待ちになる
 // - ボタン：1回押す＝状態の確認、2回押す＝ペアリング開始、5秒押す＝ペアリング情報の消去
+//   外付けのボタン（GP15）と本体のBOOTSELボタンの、どちらでも同じ操作ができる
 // - LED 1・LED 2：HHKB #1・#2の状態（点灯＝接続中、ゆっくり点滅＝ペアリング待ち、速い点滅＝接続処理中、
 //   消灯＝待っている／ペアリング情報なし）。ボタンを5秒押すと、離すまで両方速く点滅。
 //   点灯のまま落ち着いている間は暗くする（状態が変わったときと1回押しのときは、しばらく明るく点ける）
-// - 本体LED：電源が入ってしばらく点灯し、落ち着いたら消える（PCに認識されて、ペアリング済みのキーボードが
-//   全部つながったら。遅くとも起動から30秒で消える）
+// - 本体LED：つながっている台数などを点滅で示す（onboard_led.c）。外付けのLEDがなくても状態がわかるように
 // - シリアルからも操作できる（h でヘルプ）
 
 #include <stdio.h>
@@ -28,11 +28,11 @@
 #include "hog_host.h"
 #include "keymap.h"
 #include "led.h"
+#include "onboard_led.h"
 #include "usb_kbd.h"
 
 #define LONG_PRESS_MS    5000
 #define POLL_INTERVAL_MS 5
-#define ONBOARD_LED_MAX_ON_MS 30000  // 本体LEDを点けておく最長の時間（起動から）
 
 static button_t button;
 static led_t leds[HOG_MAX_KEYBOARDS];  // LED 1 = HHKB #1、LED 2 = HHKB #2
@@ -184,7 +184,8 @@ static void on_passkey(uint32_t passkey) {
 
 static void print_help(void) {
     printf("\n--- 操作 ---\n");
-    printf("  ボタン1回押し : 状態の確認（いまはシリアルに状態を表示するだけ。PCには何も打ち込まない）\n");
+    printf("  ボタン（外付けのボタンでも、本体のBOOTSELボタンでもよい）\n");
+    printf("  ボタン1回押し : 状態の確認（本体LEDで台数を表示し直し、シリアルに状態を表示する。PCには何も打ち込まない）\n");
     printf("  ボタン2回押し / p : ペアリング開始（HHKBは Fn+Q でペアリングモードにする）。ペアリング中なら探し直し、パスキー待ちの間なら、パスキーをもう一度打ち込む\n");
     printf("  ボタン5秒長押し / e : ペアリング情報の消去\n");
     printf("  s : いまの状態を表示\n");
@@ -257,10 +258,10 @@ static void poll_handler(btstack_timer_source_t *ts) {
     switch (button_poll(&button, now)) {
     case BUTTON_EVENT_SINGLE:
         // 状態の確認。押したときにフォーカスのある窓に文字が入らないよう、PCには何も打ち込まない
-        // （本体LEDでの台数の表示の再開は #14 で入れる。それまではシリアルに状態を出すだけ）
         printf("[ボタン] 1回押し → 状態の確認\n");
         hog_host_print_status();
         for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) led_wake(&leds[i], now);  // しばらく明るく点ける
+        onboard_led_wake(now);  // 本体LEDの台数の表示を再開する
         break;
     case BUTTON_EVENT_DOUBLE:
         printf("[ボタン] 2回押し → ペアリング開始\n");
@@ -282,28 +283,21 @@ static void poll_handler(btstack_timer_source_t *ts) {
         led_update(&leds[i], now);
     }
 
-    // 本体LED：電源が入ってしばらくは点灯し、落ち着いたら消す（一度消したら点けない）。
-    // 「落ち着いた」＝PCに認識されていて、ペアリング済みのキーボードが全部つながった、または起動から一定時間たった
-    static bool onboard_on = false;
-    static bool onboard_done = false;
-    if (!onboard_done) {
-        bool settled = usb_kbd_mounted();
-        bool any_bonded = false;
-        for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
-            hog_state_t st = hog_host_get_state(i);
-            if (st == HOG_STATE_OFF) settled = false;  // Bluetoothの起動前
-            if (st == HOG_STATE_IDLE) continue;        // この枠は空いている
-            any_bonded = true;
-            if (st != HOG_STATE_READY) settled = false;
-        }
-        if (!any_bonded) settled = false;  // ペアリング待ちの間は、時間切れまで点けておく
-        bool want = !(settled || now >= ONBOARD_LED_MAX_ON_MS);
-        if (want != onboard_on) {
-            onboard_on = want;
-            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, onboard_on);
-        }
-        if (!want) onboard_done = true;
+    // 本体LED：長押し中 → 接続処理中 → ペアリング待ち → 台数の表示 の順に優先して示す
+    onboard_led_status_t ob = {.long_press = long_held};
+    bool any_bonded = false;
+    bool all_ready = true;
+    for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
+        hog_state_t st = hog_host_get_state(i);
+        if (st == HOG_STATE_READY) ob.connected++;
+        if (st == HOG_STATE_CONNECTING) ob.connecting = true;
+        if (st == HOG_STATE_SCANNING) ob.scanning = true;
+        if (st == HOG_STATE_OFF || st == HOG_STATE_IDLE) continue;  // Bluetoothの起動前、または空いている枠
+        any_bonded = true;
+        if (st != HOG_STATE_READY) all_ready = false;
     }
+    ob.all_connected = any_bonded && all_ready;
+    onboard_led_update(&ob, now);
 
     btstack_run_loop_set_timer(ts, POLL_INTERVAL_MS);
     btstack_run_loop_add_timer(ts);
@@ -316,11 +310,11 @@ int main(void) {
 
     led_init(&leds[0], PIN_LED1);
     led_init(&leds[1], PIN_LED2);
-    button_init(&button, PIN_PAIR_BUTTON, LONG_PRESS_MS);
+    button_init(&button, PIN_PAIR_BUTTON, LONG_PRESS_MS, true);  // 本体のBOOTSELボタンも同じボタンとして読む
 
     // CYW43の初期化（BTstackの初期化とフラッシュ上の保存領域の準備もここで行われる）
     bool cyw43_ok = (cyw43_arch_init() == 0);
-    if (cyw43_ok) cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);  // 本体LEDは起動したらすぐ点ける
+    if (cyw43_ok) onboard_led_init();
 
     // USBシリアルが開かれるまで最大3秒待つ（起動直後のログを見落とさないため）。
     // 待っている間もUSBの処理を回さないと、PCに認識されない
