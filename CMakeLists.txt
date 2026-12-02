@@ -43,7 +43,7 @@ pico_set_program_name(bt_hid_dongle "bt_hid_dongle")
 pico_set_program_version(bt_hid_dongle "0.0.1")
 
 # ログ用にUSBシリアル（CDC）を使う。UARTは使わない
-# （USBシリアルは1200bpsで開くとBOOTSELに入る＝自動リセット書き込みに使える）
+# （USB_RESET=ON のときは、USBシリアルを1200bpsで開くとBOOTSELに入る＝自動リセット書き込みに使える）
 pico_enable_stdio_uart(bt_hid_dongle 0)
 pico_enable_stdio_usb(bt_hid_dongle 1)
 
@@ -58,14 +58,29 @@ target_link_libraries(bt_hid_dongle
     tinyusb_device         # USBキーボード。TinyUSBをアプリ側で直接使う（記述子は usb_descriptors.c）
 )
 
-# TinyUSBをアプリ側で使うと、SDKはUSB経由の書き込みモード切り替えを用意しなくなるので、明示的に有効にする
-# （1200bpsで開いたときの切り替えと、picotool用のリセット口。リセット口はインターフェイス3番）
-target_compile_definitions(bt_hid_dongle PRIVATE
-    PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1
-    PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=1
-    PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=1
-    PICO_USB_RESET_MS_OS_20_DESCRIPTOR_ITF=3
-)
+# USB経由で書き込みモード（BOOTSEL）に切り替える機能（初期値はオフ。#5）
+# オンにすると、1200bpsでシリアルを開いたときの切り替えと、picotool用のリセット口（インターフェイス3番）を出す。
+# VS Code の Run（picotool の -f）で、ボタンを押さずに書き込めるようになるが、
+# ドングルを挿したPC上のプログラムからも、ボタンを押さずにファームウェアを書き換えられるようになる。
+# オフのときは、BOOTSELボタンを押しながらUSBケーブルを挿し直して書き込む。
+# オンにするとき：cmake -S . -B build -G Ninja -DUSB_RESET=ON
+# 戻すとき　　　：cmake -S . -B build -G Ninja -DUSB_RESET=OFF
+option(USB_RESET "USB経由で書き込みモードに切り替える機能を入れる" OFF)
+if (USB_RESET)
+    # TinyUSBをアプリ側で使うと、SDKはこの機能を用意しなくなるので、明示的に有効にする
+    target_compile_definitions(bt_hid_dongle PRIVATE
+        PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1
+        PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=1
+        PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=1
+        PICO_USB_RESET_MS_OS_20_DESCRIPTOR_ITF=3
+    )
+else()
+    target_compile_definitions(bt_hid_dongle PRIVATE
+        PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0
+        PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=0
+        PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=0
+    )
+endif()
 
 # BTstack内部の詳しいログをシリアルに出す（ペアリングや接続の調査用。初期値はオフ）
 # 有効にするとき：cmake -S . -B build -G Ninja -DBT_DEBUG_LOG=ON

@@ -2,8 +2,11 @@
 //
 // インターフェイスの構成：
 //   0     HIDキーボード（ブートプロトコル対応、6キー）
-//   1, 2  シリアル（CDC）：ログ出力と、1200bpsで開いたときの書き込みモードへの切り替え
-//   3     リセット口（Pico SDKの pico_usb_reset）：picotool から書き込みモードに切り替える
+//   1, 2  シリアル（CDC）：ログ出力（USB_RESET=ON のときは、1200bpsで開くと書き込みモードに切り替わる）
+//   3     リセット口（Pico SDKの pico_usb_reset）：picotool から書き込みモードに切り替える。USB_RESET=ON のときだけ出す
+//
+// USB_RESET（CMakeLists.txt。初期値はオフ）で、USB経由で書き込みモードに切り替える機能を入れるか決める（#5）。
+// 判定には、CMakeLists.txt で決める PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE を使う
 
 #include <string.h>
 
@@ -30,11 +33,17 @@ enum {
     ITF_HID = 0,
     ITF_CDC_CTRL,
     ITF_CDC_DATA,
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
     ITF_RESET,
+#endif
     ITF_COUNT,
 };
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
 _Static_assert(ITF_RESET == PICO_USB_RESET_MS_OS_20_DESCRIPTOR_ITF,
                "PICO_USB_RESET_MS_OS_20_DESCRIPTOR_ITF（CMakeLists.txt）をリセット口の番号に合わせる");
+_Static_assert(PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR,
+               "bcdUSB 2.1 にするので、MS OS 2.0記述子も有効にする（CMakeLists.txt）");
+#endif
 
 enum {
     STR_LANGID = 0,
@@ -43,7 +52,9 @@ enum {
     STR_SERIAL,
     STR_HID,
     STR_CDC,
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
     STR_RESET,
+#endif
 };
 
 #define EP_HID_IN    0x81
@@ -56,8 +67,14 @@ enum {
 static const tusb_desc_device_t desc_device = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
     // MS OS 2.0記述子（リセット口をドライバなしで使うため）には bcdUSB 2.1 が必要
     .bcdUSB = 0x0210,
+#else
+    // リセット口がないときは、MS OS 2.0記述子（BOS記述子）を出さないので、USB 2.0 にする
+    // （Windowsは、bcdUSB 2.1 なのにBOS記述子がないと、機器を認識しない）
+    .bcdUSB = 0x0200,
+#endif
     // CDCはIAD（複数インターフェイスの組）を使うので、Miscクラスにする
     .bDeviceClass = TUSB_CLASS_MISC,
     .bDeviceSubClass = MISC_SUBCLASS_COMMON,
@@ -89,8 +106,14 @@ const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance) {
 
 // ---- コンフィギュレーション記述子 ----
 
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
+#define CONFIG_RESET_DESC_LEN TUD_RPI_RESET_DESC_LEN
+#else
+#define CONFIG_RESET_DESC_LEN 0
+#endif
+
 #define CONFIG_TOTAL_LEN \
-    (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN + TUD_RPI_RESET_DESC_LEN)
+    (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN + CONFIG_RESET_DESC_LEN)
 
 static const uint8_t desc_configuration[] = {
     // リモートウェイクアップ（PCがスリープ中にキー入力で起こす）に対応
@@ -98,7 +121,9 @@ static const uint8_t desc_configuration[] = {
     TUD_HID_DESCRIPTOR(ITF_HID, STR_HID, HID_ITF_PROTOCOL_KEYBOARD, sizeof(desc_hid_report), EP_HID_IN,
                        CFG_TUD_HID_EP_BUFSIZE, 1),
     TUD_CDC_DESCRIPTOR(ITF_CDC_CTRL, STR_CDC, EP_CDC_NOTIF, 8, EP_CDC_OUT, EP_CDC_IN, 64),
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
     TUD_RPI_RESET_DESCRIPTOR(ITF_RESET, STR_RESET),
+#endif
 };
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
@@ -114,7 +139,9 @@ static const char *const desc_strings[] = {
     [STR_SERIAL] = usb_serial,
     [STR_HID] = "Keyboard",
     [STR_CDC] = "Log",
+#if PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE
     [STR_RESET] = "Reset",
+#endif
 };
 
 const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {

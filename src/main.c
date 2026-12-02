@@ -214,6 +214,9 @@ static void handle_serial_command(int c) {
     case 's':
         hog_host_print_status();
         hog_host_print_security();
+        // USB経由で書き込みモードに切り替える機能（CMakeLists.txt の USB_RESET。#5）
+        printf("[usb] reset to BOOTSEL via USB: %s\n",
+               PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE ? "enabled (USB_RESET=ON)" : "disabled (press BOOTSEL and replug to flash)");
         break;
     case 'd': hog_host_survey(); break;
     case 'g': event_log_print(); break;
