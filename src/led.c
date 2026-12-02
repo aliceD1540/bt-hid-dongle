@@ -20,7 +20,7 @@ void led_init(led_t *led, uint pin) {
     pwm_config_set_clkdiv(&cfg, 1.0f);
     pwm_config_set_wrap(&cfg, LED_PWM_WRAP);
     pwm_set_gpio_level(pin, 0);
-    pwm_init(slice, &cfg, true);  // LED 1・2は同じスライスなので、2回目の初期化も同じ設定になる
+    pwm_init(slice, &cfg, true);  // LED 1（GP16）はスライス0、LED 2（GP19）はスライス1。どちらも同じ設定にする
 }
 
 void led_set_pattern(led_t *led, led_pattern_t pattern) {
