@@ -85,7 +85,7 @@ const char *keymap_us_char(uint8_t key, bool shift) {
 
 const char *keymap_jis_char(uint8_t key, bool shift) {
     if (key == 0x87) return shift ? "_" : "\\";      // ろ
-    if (key == 0x89) return shift ? "|" : "\\(¥)";   // ¥（日本語フォントでは ¥ と表示される）
+    if (key == 0x89) return shift ? "|" : "\\(yen)";  // ¥（日本語フォントでは ¥ と表示される）
     if (key < 0x04 || key > 0x38) return NULL;
     return (shift ? jis_shifted : jis_plain)[key - 0x04];
 }
@@ -137,6 +137,14 @@ static bool report_has_key(const hid_kbd_report_t *r, uint8_t key) {
     return false;
 }
 
+// ログで送るキーの番号に添える、JIS配列のキーの名前（英数字と同じ位置のキーは番号だけで足りるので付けない）。
+// シリアルにはASCII文字だけを出す。ただし「ろ」はASCIIで表しようがないので、例外として使う
+static const char *jis_key_label(uint8_t key) {
+    if (key == 0x87) return "(ろ)";
+    if (key == 0x89) return "(yen)";
+    return "";
+}
+
 static void log_new_key(const pressed_t *p, uint8_t user_mods, uint8_t out_mods, bool passthrough_combo) {
     if (!log_enabled) return;
     bool us_shift = (user_mods & HID_MOD_SHIFT) != 0;
@@ -150,16 +158,16 @@ static void log_new_key(const pressed_t *p, uint8_t user_mods, uint8_t out_mods,
     if (is_letter || (is_digit && !us_shift)) return;
 
     if (passthrough_combo) {
-        printf("[変換] US: %s'%s' → Ctrl/Alt/Winと一緒なので変換しない\n", us_shift ? "Shift+" : "", us);
+        printf("[keymap] US: %s'%s' -> not converted (with Ctrl/Alt/Win)\n", us_shift ? "Shift+" : "", us);
         return;
     }
     const char *jis = keymap_jis_char(p->out_key, pc_shift);
     bool ok = jis && strcmp(us, jis) == 0;
     // ¥キーは日本語フォントでは ¥ と表示されるが、文字としては \ と同じ
-    if (!ok && jis && strcmp(us, "\\") == 0 && strcmp(jis, "\\(¥)") == 0) ok = true;
-    printf("[変換] US: %s'%s' → 送信: 0x%02X %s → JISのPCでは '%s' %s\n", us_shift ? "Shift+" : "", us,
-           p->out_key, pc_shift ? "Shiftあり" : "Shiftなし", jis ? jis : "(文字なし)",
-           ok ? "OK" : "★不一致");
+    if (!ok && jis && strcmp(us, "\\") == 0 && strcmp(jis, "\\(yen)") == 0) ok = true;
+    printf("[keymap] US: %s'%s' -> send: 0x%02X%s %s -> JIS PC: '%s' %s\n", us_shift ? "Shift+" : "", us,
+           p->out_key, jis_key_label(p->out_key), pc_shift ? "with Shift" : "no Shift", jis ? jis : "(none)",
+           ok ? "OK" : "*** MISMATCH");
 }
 
 int keymap_process(const hid_kbd_report_t *in, hid_kbd_report_t out[KEYMAP_MAX_OUT]) {
