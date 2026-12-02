@@ -319,7 +319,13 @@ int main(void) {
 
     // CYW43の初期化（BTstackの初期化とフラッシュ上の保存領域の準備もここで行われる）
     bool cyw43_ok = (cyw43_arch_init() == 0);
-    if (cyw43_ok) onboard_led_init();
+    if (cyw43_ok) {
+        // 電源IC（スイッチング電源）を、消費電流が少ないときも通常の動作（PWM）に固定する。
+        // 省電力の動作（PFM）のままだと、LEDのPWMやBLEの無線で負荷が揺れたときに、
+        // コイルやコンデンサが耳に聞こえる高い音で鳴る（#24）。待機中の消費電流は数mA増える
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_SMPS_PIN, true);
+        onboard_led_init();
+    }
 
     // USBシリアルが開かれるまで最大3秒待つ（起動直後のログを見落とさないため）。
     // 待っている間もUSBの処理を回さないと、PCに認識されない
