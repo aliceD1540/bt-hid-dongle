@@ -3,8 +3,9 @@
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 
-// PWMの1周期のカウント数。システムクロック150MHz・分周なしで約15kHz（ちらつきは見えない）
-#define LED_PWM_WRAP 9999
+// PWMの1周期のカウント数。システムクロック150MHz・分周なしで37.5kHz。
+// 15kHz（9999）では、暗くしているときにPWMの音がかすかに聞こえたので、耳に聞こえない範囲まで上げた（#26）
+#define LED_PWM_WRAP 3999
 
 void led_init(led_t *led, uint pin) {
     led->pin = pin;
@@ -54,8 +55,9 @@ void led_update(led_t *led, uint32_t now_ms) {
     }
 
     // 見た目の明るさはデューティ比に比例しないので、2乗してデューティ比にする。
-    // LED_LEVEL_MAX のときは周期より大きい値になり、ずっとHIGH（全点灯）になる
-    pwm_set_gpio_level(led->pin, (uint16_t)(level * level / 100));
+    // LED_LEVEL_MAX のときは LED_PWM_WRAP + 1（カウンタの最大値より大きい値）になり、ずっとHIGH（全点灯）になる
+    uint32_t duty = (uint32_t)((uint64_t)level * level * (LED_PWM_WRAP + 1) / ((uint64_t)LED_LEVEL_MAX * LED_LEVEL_MAX));
+    pwm_set_gpio_level(led->pin, (uint16_t)duty);
 }
 
 // ---- 点灯と消灯の長さを並べた列の再生 ----
