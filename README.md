@@ -35,7 +35,7 @@ PCのキーボード設定を変えられない環境（設定が日本語配列
 
 - マイコン：Raspberry Pi Pico 2 WH（RP2350 + CYW43439）
 - キーボード：HHKB Professional HYBRID（英語配列）×2台
-- PC：Windows 11（US配列の設定で、ログ上でJIS配列での見え方を確認。実際の日本語配列のPCでの確認はこれから）
+- PC：Windows 11（日本語配列の設定のPCで、US→JIS変換とIMEの切り替えを確認）
 
 ほかのBLEキーボード（HID over GATT）でも動く可能性がありますが、確認していません。
 
