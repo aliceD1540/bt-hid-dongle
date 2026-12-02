@@ -115,6 +115,11 @@ void hog_host_print_status(void) {
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         printf("[status] HHKB #%d: %s", i + 1, hog_state_name(slots[i].state));
         if (slots[i].bonded) printf(" (%s)", bd_addr_to_str(slots[i].dev.addr));
+        // 暗号鍵の長さ（バイト）。暗号化していなければ出さない（#6）
+        if (slots[i].con_handle != HCI_CON_HANDLE_INVALID) {
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            if (key_size) printf(" key %u bytes", key_size);
+        }
         printf("\n");
     }
     printf("[status] uptime %lu s (g: event log)\n", (unsigned long)(btstack_run_loop_get_time_ms() / 1000));
@@ -676,8 +681,10 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
             break;
         }
         if (status == ERROR_CODE_SUCCESS) {
-            printf("[BLE] HHKB #%d: Paired\n", i + 1);
-            event_log_add(EV_PAIRING_OK, i, 0, 0);
+            // 暗号鍵の長さ（バイト）。ペアリングのときに、双方が提案した最大値の小さい方に決まる（#6）
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            printf("[BLE] HHKB #%d: Paired (key size %u bytes)\n", i + 1, key_size);
+            event_log_add(EV_PAIRING_OK, i, key_size, 0);
             // 前にこの枠に入っていた別のキーボードのペアリング情報を消してから、新しいものを保存する
             if (slots[i].bonded && bd_addr_cmp(slots[i].dev.addr, pairing_dev.addr) != 0) {
                 printf("[BLE] HHKB #%d: Replacing previous keyboard %s\n", i + 1,
@@ -708,8 +715,10 @@ static void handle_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         if (i < 0) break;
         uint8_t status = sm_event_reencryption_complete_get_status(packet);
         if (status == ERROR_CODE_SUCCESS) {
-            printf("[BLE] HHKB #%d: Re-encrypted\n", i + 1);
-            event_log_add(EV_REENC_OK, i, 0, 0);
+            // 再暗号化では、ペアリングのときに決まった長さの鍵を使う（#6）
+            uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
+            printf("[BLE] HHKB #%d: Re-encrypted (key size %u bytes)\n", i + 1, key_size);
+            event_log_add(EV_REENC_OK, i, key_size, 0);
             connect_hid_service(i);
         } else if (is_key_missing(status)) {
             // キーボード側でペアリング情報が消えている。ペアリングし直すまで自動接続しない

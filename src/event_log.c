@@ -56,11 +56,11 @@ static void print_entry(const entry_t *e) {
     case EV_CONNECT_FAILED:   printf("connection failed (status 0x%02X)", e->a); break;
     case EV_UNKNOWN_DEVICE:   printf("unknown device disconnected (addr ..:%02X:%02X)", e->a, e->b); break;
     case EV_DISCONNECTED:     printf("disconnected (reason 0x%02X)", e->a); break;
-    case EV_REENC_OK:         printf("re-encrypted"); break;
+    case EV_REENC_OK:         printf("re-encrypted (key size %u bytes)", e->a); break;
     case EV_REENC_RETRY:      printf("re-encryption failed (status 0x%02X), will retry", e->a); break;
     case EV_REENC_NEED_PAIR:  printf("re-encryption failed (status 0x%02X), needs pairing again", e->a); break;
     case EV_PAIRING_START:    printf("pairing started"); break;
-    case EV_PAIRING_OK:       printf("paired"); break;
+    case EV_PAIRING_OK:       printf("paired (key size %u bytes)", e->a); break;
     case EV_PAIRING_FAILED:   printf("pairing failed (status 0x%02X, reason 0x%02X)", e->a, e->b); break;
     case EV_PAIRING_REJECTED: printf("pairing rejected (not in pairing mode)"); break;
     case EV_HID_READY:        printf("HID service connected"); break;
