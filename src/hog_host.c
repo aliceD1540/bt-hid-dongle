@@ -763,8 +763,10 @@ static void apply_security(void) {
     // BTstackは ENABLE_LE_SECURE_CONNECTIONS があると、初期設定で「Secure Connectionsだけを許す」モードになる。
     // HHKB（BT 4.2）は従来方式（LE Legacy Pairing）なので、このモードを切る
     sm_set_secure_connections_only_mode(false);
-    // 従来方式では16バイト未満の鍵を提案してくる機器もあるので、受け入れる範囲を広げる（BTstackの初期値は16のみ）
-    sm_set_encryption_key_size_range(7, 16);
+    // 暗号鍵は16バイトだけを受け入れる（BTstackの初期値と同じ）。HHKBは16バイトを使う（2台とも確認済み。#6）。
+    // 16バイト未満の鍵しか使えないキーボードは、ペアリングが reason 0x06（Encryption Key Size）で失敗する。
+    // そうしたキーボードを使うときは、最小を下げる（例：(7, 16)。短い鍵ほど解読されやすくなる）
+    sm_set_encryption_key_size_range(16, 16);
     sm_set_io_capabilities(io_caps[io_cap_index]);
     // ペアリングはパスキー方式だけを受け付ける（Just Works・数値比較・OOBは断る）。
     // HHKBはパスキー方式でペアリングする。入出力の能力を調査用に切り替えても、この制限は外さない
