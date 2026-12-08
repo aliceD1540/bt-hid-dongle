@@ -27,6 +27,7 @@
 #include "button.h"
 #include "event_log.h"
 #include "hog_host.h"
+#include "key_hold.h"
 #include "keymap.h"
 #include "led.h"
 #include "onboard_led.h"
@@ -95,22 +96,19 @@ static void print_report(const char *tag, uint8_t modifiers, const uint8_t keys[
     printf("\n");
 }
 
-static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
-    if (verbose) {
-        char tag[24];
-        snprintf(tag, sizeof(tag), "[key #%d]", slot + 1);
-        print_report(tag, r->modifiers, r->keys);
-    }
-    kb_reports[slot] = *r;
-
+// 2台の入力を合成し、変換してPCへ送る
+static void send_merged(void) {
     // 手順4：合成してから変換する（必ずこの順。左のHHKBでShift、右のHHKBで2 → '@' を正しく扱うため）
     //   修飾キーはOR、押されているキーは和集合（同じキーは1つにまとめ、6個を超えた分は捨てる）
+    //   押しっぱなしで時間切れにしたキーは除く（key_hold.c。#35）
     hid_kbd_report_t in = {0};
     int n_keys = 0;
     for (int s = 0; s < HOG_MAX_KEYBOARDS; s++) {
-        in.modifiers |= kb_reports[s].modifiers;
+        hog_keyboard_report_t r;
+        key_hold_filter(s, &kb_reports[s], &r);
+        in.modifiers |= r.modifiers;
         for (int k = 0; k < 6; k++) {
-            uint8_t key = kb_reports[s].keys[k];
+            uint8_t key = r.keys[k];
             if (key == 0) continue;
             bool dup = false;
             for (int j = 0; j < n_keys; j++) {
@@ -128,6 +126,22 @@ static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
         if (verbose) print_report("[send]", out[i].modifiers, out[i].keys);
         usb_kbd_send(out[i].modifiers, out[i].keys);
     }
+}
+
+static void on_keyboard(int slot, const hog_keyboard_report_t *r) {
+    if (verbose) {
+        char tag[24];
+        snprintf(tag, sizeof(tag), "[key #%d]", slot + 1);
+        print_report(tag, r->modifiers, r->keys);
+    }
+    kb_reports[slot] = *r;
+    key_hold_update(slot, r, btstack_run_loop_get_time_ms());
+    send_merged();
+}
+
+static void print_key_hold(void) {
+    printf("[hold] key hold timeout (%d ms): %s (build default: %s)\n", KEY_HOLD_TIMEOUT_MS,
+           key_hold_enabled() ? "on" : "off", KEY_HOLD_TIMEOUT ? "on" : "off");
 }
 
 static void on_hog_state(int slot, hog_state_t state) {
@@ -196,6 +210,8 @@ static void print_help(void) {
     printf("  x : US->JIS conversion on/off\n");
     printf("  l : conversion log (how a JIS PC sees it) on/off (now: %s)\n", keymap_log_enabled() ? "on" : "off");
     printf("  v : show all received/sent reports on/off\n");
+    printf("  t : key hold timeout on/off until restart (now: %s; build default: %s)\n",
+           key_hold_enabled() ? "on" : "off", KEY_HOLD_TIMEOUT ? "on" : "off");
 #if WANT_HCI_DUMP
     printf("  --- debug build only (BT_DEBUG_LOG=ON) ---\n");
     printf("  i : cycle IO capability for pairing\n");
@@ -217,6 +233,12 @@ static void handle_serial_command(int c) {
         // USB経由で書き込みモードに切り替える機能（CMakeLists.txt の USB_RESET。#5）
         printf("[usb] reset to BOOTSEL via USB: %s\n",
                PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE ? "enabled (USB_RESET=ON)" : "disabled (press BOOTSEL and replug to flash)");
+        print_key_hold();
+        break;
+    case 't':
+        // 再起動するまでの一時的な切り替え。再起動すると、ビルドで決めた値（CMakeの KEY_HOLD_TIMEOUT）に戻る
+        key_hold_set_enabled(!key_hold_enabled());
+        print_key_hold();
         break;
     case 'd': hog_host_survey(); break;
     case 'g': event_log_print(); break;
@@ -261,6 +283,12 @@ static void poll_handler(btstack_timer_source_t *ts) {
 
     int c = getchar_timeout_us(0);
     if (c != PICO_ERROR_TIMEOUT) handle_serial_command(c);
+
+    // 押しっぱなしの時間切れ。新しく時間切れにしたキーがあれば、離したレポートをPCに送る（#35）
+    if (key_hold_poll(now)) {
+        if (verbose) printf("[hold] key held over %d ms; released to the PC\n", KEY_HOLD_TIMEOUT_MS);
+        send_merged();
+    }
 
     switch (button_poll(&button, now)) {
     case BUTTON_EVENT_SINGLE:
@@ -360,6 +388,7 @@ int main(void) {
     hci_dump_enable_packet_log(false);
 #endif
 
+    key_hold_init(KEY_HOLD_TIMEOUT);  // CMakeのオプション KEY_HOLD_TIMEOUT（初期値はオフ。#35）
     hog_host_init(on_keyboard, on_hog_state, on_passkey);
     print_help();
 
