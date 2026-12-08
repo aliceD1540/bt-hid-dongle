@@ -13,18 +13,25 @@ typedef struct {
     uint16_t repeat;    // 続けて起きた回数
     uint8_t  type;
     int8_t   slot;
-    uint8_t  a;
-    uint8_t  b;
+    uint16_t a;
+    uint16_t b;
+    uint16_t c;
+    uint16_t d;
 } entry_t;
 
 static entry_t entries[EVENT_LOG_SIZE];
 static uint32_t total = 0;  // これまでに記録した件数（上書きしたものも含む）
 
 void event_log_add(event_type_t type, int slot, uint8_t a, uint8_t b) {
+    event_log_add4(type, slot, a, b, 0, 0);
+}
+
+void event_log_add4(event_type_t type, int slot, uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
     uint32_t now = to_ms_since_boot(get_absolute_time());
     if (total > 0) {
         entry_t *last = &entries[(total - 1) % EVENT_LOG_SIZE];
-        if (last->type == type && last->slot == slot && last->a == a && last->b == b) {
+        if (last->type == type && last->slot == slot && last->a == a && last->b == b &&
+            last->c == c && last->d == d) {
             last->last_ms = now;
             if (last->repeat < UINT16_MAX) last->repeat++;
             return;
@@ -38,7 +45,15 @@ void event_log_add(event_type_t type, int slot, uint8_t a, uint8_t b) {
     e->slot = (int8_t)slot;
     e->a = a;
     e->b = b;
+    e->c = c;
+    e->d = d;
     total++;
+}
+
+// 1.25ms単位の接続間隔を、ミリ秒（小数2桁）で出す
+static void print_interval(uint16_t units) {
+    uint32_t x = (uint32_t)units * 125;
+    printf("%lu.%02lu ms", (unsigned long)(x / 100), (unsigned long)(x % 100));
 }
 
 // シリアルにはASCII文字だけを出す
@@ -69,6 +84,23 @@ static void print_entry(const entry_t *e) {
     case EV_ERASED:           printf("pairing information erased"); break;
     case EV_USB_MOUNTED:      printf("USB mounted"); break;
     case EV_USB_UNMOUNTED:    printf("USB unmounted"); break;
+    case EV_CONN_PARAMS:
+        printf("connection params: interval ");
+        print_interval(e->a);
+        printf(", latency %u, supervision timeout %lu ms", e->b, (unsigned long)e->c * 10);
+        break;
+    case EV_CONN_UPDATE_FAILED: printf("connection update failed (status 0x%02X)", e->a); break;
+    case EV_CONN_CAP:         printf("supervision timeout shortened to %lu ms", (unsigned long)e->a * 10); break;
+    case EV_CONN_CAP_SKIPPED: printf("supervision timeout kept (%lu ms needed)", (unsigned long)e->a * 10); break;
+    case EV_CONN_CAP_GAVE_UP: printf("supervision timeout kept (already shortened %u times)", e->a); break;
+    case EV_CONN_PARAM_REQ:
+    case EV_CONN_PARAM_REQ_LL:
+        printf("keyboard requested params (%s): interval ", e->type == EV_CONN_PARAM_REQ ? "L2CAP" : "LL");
+        print_interval(e->a);
+        printf(" - ");
+        print_interval(e->b);
+        printf(", latency %u, supervision timeout %lu ms", e->c, (unsigned long)e->d * 10);
+        break;
     default:                  printf("event %u (%02X %02X)", e->type, e->a, e->b); break;
     }
     if (e->repeat > 1) {
