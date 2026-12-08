@@ -36,6 +36,10 @@ typedef struct {
     uint16_t         hids_cid;
     hog_state_t      state;
     hog_keyboard_report_t last_report;
+    // 使われている接続の条件（#35の調査用。接続したとき・変わったときに更新）
+    uint16_t         conn_interval;   // 1.25ms単位
+    uint16_t         conn_latency;
+    uint16_t         sup_timeout;     // 10ms単位
 } slot_t;
 
 static slot_t slots[HOG_MAX_KEYBOARDS];
@@ -56,6 +60,7 @@ static uint8_t hid_descriptor_storage[1000];  // 2台分のレポートディス
 static btstack_timer_source_t pairing_timer;
 static btstack_packet_callback_registration_t hci_event_reg;
 static btstack_packet_callback_registration_t sm_event_reg;
+static btstack_packet_callback_registration_t l2cap_event_reg;
 
 static const btstack_tlv_t *tlv_impl;
 static void *tlv_context;
@@ -111,6 +116,18 @@ hog_state_t hog_host_get_state(int slot) {
     return slots[slot].state;
 }
 
+// 1.25ms単位の接続間隔を、ミリ秒（小数2桁）で出す
+static void print_interval(uint16_t units) {
+    uint32_t x = (uint32_t)units * 125;
+    printf("%lu.%02lu ms", (unsigned long)(x / 100), (unsigned long)(x % 100));
+}
+
+static void print_conn_params(uint16_t interval, uint16_t latency, uint16_t timeout) {
+    printf("interval ");
+    print_interval(interval);
+    printf(", latency %u, supervision timeout %lu ms", latency, (unsigned long)timeout * 10);
+}
+
 void hog_host_print_status(void) {
     for (int i = 0; i < HOG_MAX_KEYBOARDS; i++) {
         printf("[status] HHKB #%d: %s", i + 1, hog_state_name(slots[i].state));
@@ -119,6 +136,9 @@ void hog_host_print_status(void) {
         if (slots[i].con_handle != HCI_CON_HANDLE_INVALID) {
             uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
             if (key_size) printf(" key %u bytes", key_size);
+            // 接続の条件（#35の調査用）。supervision timeout の間は、電波が途切れてもキーが押されたままになる
+            printf("\n[status]   ");
+            print_conn_params(slots[i].conn_interval, slots[i].conn_latency, slots[i].sup_timeout);
         }
         printf("\n");
     }
@@ -475,6 +495,59 @@ static void connect_hid_service(int i) {
 
 // ---- HCI・GAPのイベント ----
 
+// 接続の条件を覚えて、出来事の記録に残す（#35の調査用）
+static void note_conn_params(int i, uint16_t interval, uint16_t latency, uint16_t timeout) {
+    slots[i].conn_interval = interval;
+    slots[i].conn_latency = latency;
+    slots[i].sup_timeout = timeout;
+    printf("[BLE] HHKB #%d: Connection params: ", i + 1);
+    print_conn_params(interval, latency, timeout);
+    printf("\n");
+    event_log_add4(EV_CONN_PARAMS, i, interval, latency, timeout, 0);
+}
+
+// キーボードが求めた接続の条件を記録する（#35の調査用）。受け入れるかどうかはBTstackが決める
+static void note_param_request(event_type_t type, hci_con_handle_t handle, uint16_t min, uint16_t max,
+                               uint16_t latency, uint16_t timeout) {
+    int i = slot_for_handle(handle);
+    if (i < 0) return;
+    printf("[BLE] HHKB #%d: Keyboard requested params (%s): interval ", i + 1,
+           type == EV_CONN_PARAM_REQ ? "L2CAP" : "LL");
+    print_interval(min);
+    printf(" - ");
+    print_interval(max);
+    printf(", latency %u, supervision timeout %lu ms\n", latency, (unsigned long)timeout * 10);
+    event_log_add4(type, i, min, max, latency, timeout);
+}
+
+static void handle_connection_update_complete(const uint8_t *packet) {
+    hci_con_handle_t handle = hci_subevent_le_connection_update_complete_get_connection_handle(packet);
+    int i = slot_for_handle(handle);
+    if (i < 0) return;
+    uint8_t status = hci_subevent_le_connection_update_complete_get_status(packet);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[BLE] HHKB #%d: Connection update failed (status 0x%02X)\n", i + 1, status);
+        event_log_add(EV_CONN_UPDATE_FAILED, i, status, 0);
+        return;
+    }
+    note_conn_params(i, hci_subevent_le_connection_update_complete_get_conn_interval(packet),
+                     hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+                     hci_subevent_le_connection_update_complete_get_supervision_timeout(packet));
+}
+
+// L2CAPのイベント（キーボードからの接続の条件の変更の求め）
+static void handle_l2cap_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != L2CAP_EVENT_CONNECTION_PARAMETER_UPDATE_REQUEST) return;
+    note_param_request(EV_CONN_PARAM_REQ, l2cap_event_connection_parameter_update_request_get_handle(packet),
+                       l2cap_event_connection_parameter_update_request_get_interval_min(packet),
+                       l2cap_event_connection_parameter_update_request_get_interval_max(packet),
+                       l2cap_event_connection_parameter_update_request_get_latency(packet),
+                       l2cap_event_connection_parameter_update_request_get_timeout_multiplier(packet));
+}
+
 static void handle_connection_complete(const uint8_t *packet) {
     uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
     bd_addr_t addr;
@@ -509,6 +582,9 @@ static void handle_connection_complete(const uint8_t *packet) {
     slots[i].hids_cid = 0;
     printf("[BLE] HHKB #%d: Connected (%s). Encrypting\n", i + 1, bd_addr_to_str(addr));
     event_log_add(EV_CONNECTED, i, addr[4], addr[5]);
+    note_conn_params(i, gap_subevent_le_connection_complete_get_conn_interval(packet),
+                     gap_subevent_le_connection_complete_get_conn_latency(packet),
+                     gap_subevent_le_connection_complete_get_supervision_timeout(packet));
     set_state(i, HOG_STATE_CONNECTING);
     sm_request_pairing(handle);  // ペアリング済みなら再暗号化、まだなら新しくペアリング
     update_auto_connect();       // ほかのキーボードの自動接続を登録し直す
@@ -574,6 +650,23 @@ static void handle_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pac
     case HCI_EVENT_META_GAP:
         if (hci_event_gap_meta_get_subevent_code(packet) == GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
             handle_connection_complete(packet);
+        }
+        break;
+    case HCI_EVENT_LE_META:
+        switch (hci_event_le_meta_get_subevent_code(packet)) {
+        case HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE:
+            handle_connection_update_complete(packet);
+            break;
+        case HCI_SUBEVENT_LE_REMOTE_CONNECTION_PARAMETER_REQUEST:
+            note_param_request(EV_CONN_PARAM_REQ_LL,
+                               hci_subevent_le_remote_connection_parameter_request_get_connection_handle(packet),
+                               hci_subevent_le_remote_connection_parameter_request_get_interval_min(packet),
+                               hci_subevent_le_remote_connection_parameter_request_get_interval_max(packet),
+                               hci_subevent_le_remote_connection_parameter_request_get_latency(packet),
+                               hci_subevent_le_remote_connection_parameter_request_get_timeout(packet));
+            break;
+        default:
+            break;
         }
         break;
     case HCI_EVENT_DISCONNECTION_COMPLETE:
@@ -828,6 +921,8 @@ void hog_host_init(hog_keyboard_cb_t kb_cb, hog_state_cb_t st_cb, hog_passkey_cb
     hci_add_event_handler(&hci_event_reg);
     sm_event_reg.callback = &handle_sm_event;
     sm_add_event_handler(&sm_event_reg);
+    l2cap_event_reg.callback = &handle_l2cap_event;
+    l2cap_add_event_handler(&l2cap_event_reg);
 }
 
 void hog_host_start(void) {
