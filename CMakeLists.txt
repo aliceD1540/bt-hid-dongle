@@ -34,6 +34,7 @@ add_executable(bt_hid_dongle
     src/onboard_led.c
     src/hog_host.c
     src/event_log.c
+    src/key_hold.c
     src/keymap.c
     src/usb_kbd.c
     src/usb_descriptors.c
@@ -98,6 +99,19 @@ if (ONBOARD_LED_STATUS)
     target_compile_definitions(bt_hid_dongle PRIVATE ONBOARD_LED_STATUS=1)
 else()
     target_compile_definitions(bt_hid_dongle PRIVATE ONBOARD_LED_STATUS=0)
+endif()
+
+# キーを押し続けたら、200msでPCには離したことにする（初期値はオフ。#35）
+# 電波が途切れて「離した」が届かないとき、PCのキーリピートで同じ文字が入り続けるのを防ぐ。
+# オンにすると、矢印・Home・End・PageUp・PageDown以外のキーでは、キーリピートが使えなくなる
+# （長押しでの連続入力や、ゲームでのWASDの長押しなど）。シリアルの t で、再起動するまで一時的に切り替えられる
+# オンにするとき：cmake -S . -B build -G Ninja -DKEY_HOLD_TIMEOUT=ON
+# 戻すとき　　　：cmake -S . -B build -G Ninja -DKEY_HOLD_TIMEOUT=OFF
+option(KEY_HOLD_TIMEOUT "キーの押しっぱなしを200msで離したことにする" OFF)
+if (KEY_HOLD_TIMEOUT)
+    target_compile_definitions(bt_hid_dongle PRIVATE KEY_HOLD_TIMEOUT=1)
+else()
+    target_compile_definitions(bt_hid_dongle PRIVATE KEY_HOLD_TIMEOUT=0)
 endif()
 
 # dongle.gatt から GATTデータベースのヘッダー（dongle.h）を生成する
