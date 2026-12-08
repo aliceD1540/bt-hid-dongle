@@ -90,6 +90,9 @@ static void print_entry(const entry_t *e) {
         printf(", latency %u, supervision timeout %lu ms", e->b, (unsigned long)e->c * 10);
         break;
     case EV_CONN_UPDATE_FAILED: printf("connection update failed (status 0x%02X)", e->a); break;
+    case EV_CONN_CAP:         printf("supervision timeout shortened to %lu ms", (unsigned long)e->a * 10); break;
+    case EV_CONN_CAP_SKIPPED: printf("supervision timeout kept (%lu ms needed)", (unsigned long)e->a * 10); break;
+    case EV_CONN_CAP_GAVE_UP: printf("supervision timeout kept (already shortened %u times)", e->a); break;
     case EV_CONN_PARAM_REQ:
     case EV_CONN_PARAM_REQ_LL:
         printf("keyboard requested params (%s): interval ", e->type == EV_CONN_PARAM_REQ ? "L2CAP" : "LL");

@@ -23,6 +23,13 @@
 #define PAIRING_SCAN_TIMEOUT_MS    60000  // ペアリング待ちを続ける時間
 #define PAIRING_CONNECT_TIMEOUT_MS 10000  // ペアリングのための接続を待つ時間
 
+// supervision timeout（電波が途切れてから切断と判断するまでの時間）の上限（10ms単位）（#35）。
+// 切断と判断するまでは、押していたキーが押されたままになり、PCのキーリピートで入力が続く。
+// HHKBは2000msを求めてくるので、受け入れたあと、接続間隔とスレーブレイテンシはそのままで、これに短くし直す
+#define SUPERVISION_TIMEOUT_MAX    100    // 1000ms
+// 1回の接続で短くし直す回数の上限（キーボードがまた長い値を求めてきて、繰り返しにならないように）
+#define SUPERVISION_CAP_MAX_TRIES  3
+
 typedef struct {
     bd_addr_t      addr;
     bd_addr_type_t addr_type;
@@ -36,10 +43,11 @@ typedef struct {
     uint16_t         hids_cid;
     hog_state_t      state;
     hog_keyboard_report_t last_report;
-    // 使われている接続の条件（#35の調査用。接続したとき・変わったときに更新）
+    // 使われている接続の条件（接続したとき・変わったときに更新）（#35）
     uint16_t         conn_interval;   // 1.25ms単位
     uint16_t         conn_latency;
     uint16_t         sup_timeout;     // 10ms単位
+    uint8_t          cap_tries;       // この接続で supervision timeout を短くし直した回数
 } slot_t;
 
 static slot_t slots[HOG_MAX_KEYBOARDS];
@@ -136,7 +144,7 @@ void hog_host_print_status(void) {
         if (slots[i].con_handle != HCI_CON_HANDLE_INVALID) {
             uint8_t key_size = gap_encryption_key_size(slots[i].con_handle);
             if (key_size) printf(" key %u bytes", key_size);
-            // 接続の条件（#35の調査用）。supervision timeout の間は、電波が途切れてもキーが押されたままになる
+            // 接続の条件（#35）。supervision timeout の間は、電波が途切れてもキーが押されたままになる
             printf("\n[status]   ");
             print_conn_params(slots[i].conn_interval, slots[i].conn_latency, slots[i].sup_timeout);
         }
@@ -495,7 +503,35 @@ static void connect_hid_service(int i) {
 
 // ---- HCI・GAPのイベント ----
 
-// 接続の条件を覚えて、出来事の記録に残す（#35の調査用）
+// supervision timeout が上限より長ければ、接続間隔とスレーブレイテンシはそのままで、上限まで短くし直す（#35）。
+// 接続の条件の変更はセントラル（ドングル）から始める手続きなので、キーボードは断れない
+static void cap_supervision_timeout(int i) {
+    uint16_t interval = slots[i].conn_interval;
+    uint16_t latency = slots[i].conn_latency;
+    uint16_t timeout = slots[i].sup_timeout;
+    if (timeout <= SUPERVISION_TIMEOUT_MAX) return;
+    // 規格の条件：supervision timeout > (1 + スレーブレイテンシ) × 接続間隔 × 2
+    // 10ms単位では (1 + latency) × interval × 1.25 × 2 / 10 = (1 + latency) × interval / 4
+    uint32_t min_timeout = ((uint32_t)(1 + latency) * interval) / 4 + 1;
+    if (min_timeout > SUPERVISION_TIMEOUT_MAX) {
+        printf("[BLE] HHKB #%d: Supervision timeout kept (%lu ms needed for these params)\n", i + 1,
+               (unsigned long)min_timeout * 10);
+        event_log_add4(EV_CONN_CAP_SKIPPED, i, (uint16_t)min_timeout, 0, 0, 0);
+        return;
+    }
+    if (slots[i].cap_tries >= SUPERVISION_CAP_MAX_TRIES) {
+        printf("[BLE] HHKB #%d: Supervision timeout kept (already shortened %u times)\n", i + 1,
+               slots[i].cap_tries);
+        event_log_add4(EV_CONN_CAP_GAVE_UP, i, slots[i].cap_tries, 0, 0, 0);
+        return;
+    }
+    slots[i].cap_tries++;
+    printf("[BLE] HHKB #%d: Shortening supervision timeout to %u ms\n", i + 1, SUPERVISION_TIMEOUT_MAX * 10);
+    event_log_add4(EV_CONN_CAP, i, SUPERVISION_TIMEOUT_MAX, 0, 0, 0);
+    gap_update_connection_parameters(slots[i].con_handle, interval, interval, latency, SUPERVISION_TIMEOUT_MAX);
+}
+
+// 接続の条件を覚えて、出来事の記録に残す（#35）
 static void note_conn_params(int i, uint16_t interval, uint16_t latency, uint16_t timeout) {
     slots[i].conn_interval = interval;
     slots[i].conn_latency = latency;
@@ -506,7 +542,7 @@ static void note_conn_params(int i, uint16_t interval, uint16_t latency, uint16_
     event_log_add4(EV_CONN_PARAMS, i, interval, latency, timeout, 0);
 }
 
-// キーボードが求めた接続の条件を記録する（#35の調査用）。受け入れるかどうかはBTstackが決める
+// キーボードが求めた接続の条件を記録する（#35）。受け入れるかどうかはBTstackが決める
 static void note_param_request(event_type_t type, hci_con_handle_t handle, uint16_t min, uint16_t max,
                                uint16_t latency, uint16_t timeout) {
     int i = slot_for_handle(handle);
@@ -533,6 +569,7 @@ static void handle_connection_update_complete(const uint8_t *packet) {
     note_conn_params(i, hci_subevent_le_connection_update_complete_get_conn_interval(packet),
                      hci_subevent_le_connection_update_complete_get_conn_latency(packet),
                      hci_subevent_le_connection_update_complete_get_supervision_timeout(packet));
+    cap_supervision_timeout(i);
 }
 
 // L2CAPのイベント（キーボードからの接続の条件の変更の求め）
@@ -580,8 +617,10 @@ static void handle_connection_complete(const uint8_t *packet) {
 
     slots[i].con_handle = handle;
     slots[i].hids_cid = 0;
+    slots[i].cap_tries = 0;
     printf("[BLE] HHKB #%d: Connected (%s). Encrypting\n", i + 1, bd_addr_to_str(addr));
     event_log_add(EV_CONNECTED, i, addr[4], addr[5]);
+    // 接続したときの条件はドングルの初期値（supervision timeout 720ms）なので、ここでは短くし直さない
     note_conn_params(i, gap_subevent_le_connection_complete_get_conn_interval(packet),
                      gap_subevent_le_connection_complete_get_conn_latency(packet),
                      gap_subevent_le_connection_complete_get_supervision_timeout(packet));
